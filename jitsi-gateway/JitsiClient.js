@@ -8,6 +8,10 @@ class JitsiClient {
         this.roomName = roomName.toLowerCase();
         this.displayName = displayName;
         this.domain = domain;
+        
+        // meet.jit.si üzerinde anonim giriş yapabilmek için "guest.meet.jit.si" domainini kullanmalıyız.
+        this.authDomain = this.domain === 'meet.jit.si' ? `guest.${this.domain}` : this.domain;
+        
         this.conferenceDomain = `conference.${this.domain}`;
         this.focusDomain = `focus.${this.domain}`;
         this.mucRoomJid = `${this.roomName}@${this.conferenceDomain}`;
@@ -21,17 +25,17 @@ class JitsiClient {
     }
 
     connect() {
-        // Jitsi'nin varsayılan WebSocket XMPP Endpoint'i
-        const serviceUrl = `wss://${this.domain}/xmpp-websocket`;
+        // Jitsi'nin varsayılan WebSocket XMPP Endpoint'i. Bazen odanın URL parametresi olarak geçilmesi gerekir.
+        const serviceUrl = `wss://${this.domain}/xmpp-websocket?room=${this.roomName}`;
 
         this.xmpp = client({
             service: serviceUrl,
-            domain: this.domain,
-            // Jitsi'ye genelde anonim giriş yapılır (meet.jit.si gibi)
+            domain: this.authDomain,
+            // Jitsi'ye anonim bağlanmak için authDomain kullanılır.
         });
 
         // Hata ayıklama logları (XMPP stanzalarını konsolda görmek için)
-        // debug(this.xmpp, true);
+        debug(this.xmpp, true);
 
         this.xmpp.on('error', err => {
             console.error('XMPP Bağlantı Hatası ❌', err.toString());
@@ -67,11 +71,42 @@ class JitsiClient {
         );
 
         this.xmpp.send(presenceMsg);
+        
+        // YENİ EK: Jicofo'nun (focus sunucusunun) sadece odaya girdiğimizde uyanmadığı senaryolara karşı,
+        // spesifik olarak bir konferans odası (allocate) oluşturmasını/bizi dahil etmesini emrediyoruz:
+        console.log(`Jicofo'dan Conference Allocate (IQ) talebi ediliyor...`);
+        const allocateIq = xml('iq', { to: this.focusDomain, type: 'set', id: 'allocate1' },
+            xml('conference', { xmlns: 'http://jitsi.org/protocol/focus', room: this.mucRoomJid })
+        );
+        this.xmpp.send(allocateIq);
     }
 
     // Gelen XMPP Paketlerini (Jingle/SDP) Yakala
     async handleXmppStanza(stanza) {
         if (stanza.is('iq')) {
+            const type = stanza.attr('type');
+            
+            // Jicofo bizden yeteneklerimizi (RTP, Jingle vs) öğrenmek istediğinde:
+            if (type === 'get') {
+                const queryNode = stanza.getChild('query', 'http://jabber.org/protocol/disco#info');
+                if (queryNode) {
+                    console.log('Jicofo (veya oda) yeteneklerimizi sorguladı, Jingle desteklediğimizi iletiyoruz...');
+                    const response = xml('iq', { to: stanza.attr('from'), id: stanza.attr('id'), type: 'result' },
+                        xml('query', { xmlns: 'http://jabber.org/protocol/disco#info' },
+                            xml('identity', { category: 'client', type: 'web', name: 'NativeApp Gateway' }),
+                            xml('feature', { var: 'urn:xmpp:jingle:1' }),
+                            xml('feature', { var: 'urn:xmpp:jingle:apps:rtp:1' }),
+                            xml('feature', { var: 'urn:xmpp:jingle:apps:rtp:audio' }),
+                            xml('feature', { var: 'urn:xmpp:jingle:apps:rtp:video' }),
+                            xml('feature', { var: 'urn:xmpp:jingle:transports:ice-udp:1' }),
+                            xml('feature', { var: 'urn:ietf:rfc:5761' }) // rtcp-mux
+                        )
+                    );
+                    this.xmpp.send(response);
+                    return;
+                }
+            }
+
             const jingleNode = stanza.getChild('jingle');
 
             // Eğer Jicofo bize bir görüşme (Offer) gönderdiyse
