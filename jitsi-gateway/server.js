@@ -25,7 +25,11 @@ io.on('connection', (socket) => {
 
     // Mobil uygulama odaya girmek istediğinde
     socket.on('join-room', (data) => {
-        const { roomName, displayName, jitsiDomain } = data;
+        // Android client 'roomId' ve 'username' yolluyor
+        const roomName = data.roomId || data.roomName || 'defaultroom';
+        const displayName = data.username || data.displayName || 'Guest';
+        const jitsiDomain = data.jitsiDomain || 'meet.jit.si';
+
         console.log(`${socket.id} adlı kullanıcı, Jitsi'deki ${roomName} odasına katılmak istiyor.`);
         
         // Jitsi XMPP Client'ını Başlat (Gateway Köprüsü)
