@@ -1,0 +1,19 @@
+{
+  "name": "jitsi-signaling-gateway",
+  "version": "1.0.0",
+  "description": "NodeJS Gateway that translates Socket.IO to Jitsi XMPP Jingle",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@xmpp/client": "^0.13.1",
+    "@xmpp/debug": "^0.13.0",
+    "@xmpp/xml": "^0.13.0",
+    "cors": "^2.8.5",
+    "express": "^4.18.2",
+    "sdp-transform": "^2.14.1",
+    "socket.io": "^4.7.2",
+    "uuid": "^9.0.0"
+  }
+}
