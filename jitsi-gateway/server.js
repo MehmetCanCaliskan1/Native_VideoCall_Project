@@ -57,7 +57,7 @@ io.on('connection', (socket) => {
     });
 });
 
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 5006;
 server.listen(PORT, () => {
     console.log(`Jitsi Gateway YÖNTEM 1 (Aracı Sunucu) ${PORT} portunda çalışıyor.`);
     console.log(`Mobil uygulamanızla bu sunucuya HTTP üzerinden Socket.io ile bağlanın.`);
