@@ -23,6 +23,7 @@ class JitsiClient {
 
         this.xmpp = null;
         this.jingleSessionId = null;
+        this.jicofoJid = null;
     }
 
     connect() {
@@ -115,6 +116,7 @@ class JitsiClient {
 
                 this.jingleSessionId = jingleNode.attr('sid');
                 const fromJicofoJid = stanza.attr('from'); // Örnek: focus@focus.meet.jit.si..
+                this.jicofoJid = fromJicofoJid;
 
                 // Jingle'dan WebRTC SDP'sine dönüşüm
 
@@ -195,7 +197,7 @@ class JitsiClient {
 
             if (sdpObj.media) {
                 sdpObj.media.forEach(m => {
-                    const content = xml('content', { name: m.mid, creator: 'initiator' });
+                    const content = xml('content', { name: m.mid, creator: 'initiator', senders: 'both' });
 
                     const description = xml('description', { xmlns: 'urn:xmpp:jingle:apps:rtp:1', media: m.type });
                     if (m.rtp) {
@@ -259,9 +261,21 @@ class JitsiClient {
                     }
 
 
-                    const transport = xml('transport', { xmlns: 'urn:xmpp:jingle:transports:ice-udp:1', ufrag: m.iceUfrag, pwd: m.icePwd });
-                    if (m.fingerprint) {
-                        transport.append(xml('fingerprint', { xmlns: 'urn:xmpp:jingle:apps:dtls:0', hash: m.fingerprint.type, setup: m.setup || 'active' }, m.fingerprint.hash));
+                    const sessionUfrag = sdpObj.iceUfrag || (sdpObj.media && sdpObj.media[0] && sdpObj.media[0].iceUfrag);
+                    const sessionPwd = sdpObj.icePwd || (sdpObj.media && sdpObj.media[0] && sdpObj.media[0].icePwd);
+
+                    const ufrag = m.iceUfrag || sessionUfrag || sdpObj.iceUfrag;
+                    const pwd = m.icePwd || sessionPwd || sdpObj.icePwd;
+                    const transport = xml('transport', { xmlns: 'urn:xmpp:jingle:transports:ice-udp:1', ufrag: ufrag, pwd: pwd });
+
+                    const sessionFp = sdpObj.fingerprint || (sdpObj.media && sdpObj.media[0] && sdpObj.media[0].fingerprint);
+                    const sessionSetup = sdpObj.setup || (sdpObj.media && sdpObj.media[0] && sdpObj.media[0].setup);
+
+                    const fp = m.fingerprint || sessionFp;
+                    const setup = m.setup || sessionSetup || 'active';
+
+                    if (fp) {
+                        transport.append(xml('fingerprint', { xmlns: 'urn:xmpp:jingle:apps:dtls:0', hash: fp.type, setup: setup }, fp.hash));
                     }
 
                     content.append(description);
@@ -270,9 +284,25 @@ class JitsiClient {
                 });
             }
 
-            const sessionAcceptIq = xml('iq', { to: this.mucRoomJid, type: 'set', id: `answer${uuidv4().substring(0, 8)}` }, jingleSessionAccept);
+            // WebRTC'den gelen BUNDLE (Multiplexing) grouping bilgisini Jingle formatında bildir.
+            // Bu olmadan Jitsi ses ve videoyu aynı port üzerinden (ICE) eşleştiremez.
+            if (sdpObj.groups && sdpObj.groups.length > 0) {
+                sdpObj.groups.forEach(g => {
+                    if (g.type === 'BUNDLE' || g.type === 'LS') {
+                        const groupNode = xml('group', { xmlns: 'urn:xmpp:jingle:apps:grouping:0', semantics: g.type });
+                        if (g.mids) {
+                            String(g.mids).split(' ').forEach(mid => {
+                                groupNode.append(xml('content', { name: mid }));
+                            });
+                        }
+                        jingleSessionAccept.append(groupNode);
+                    }
+                });
+            }
+
+            const sessionAcceptIq = xml('iq', { to: this.jicofoJid, type: 'set', id: `answer${uuidv4().substring(0, 8)}` }, jingleSessionAccept);
             this.xmpp.send(sessionAcceptIq);
-            console.log("Jingle Answer gönderildi!");
+            console.log("Jingle Answer gönderildi (ICE ve BUNDLE dahil!)");
         } catch (error) {
             console.error("SDP Answer Jingle dönüştürme hatası: ", error);
         }
@@ -309,7 +339,7 @@ class JitsiClient {
                         xml('content', { name: mid, creator: 'initiator' }, transport)
                     );
 
-                    const iq = xml('iq', { to: this.mucRoomJid, type: 'set', id: `ice${uuidv4().substring(0, 8)}` }, jingle);
+                    const iq = xml('iq', { to: this.jicofoJid, type: 'set', id: `ice${uuidv4().substring(0, 8)}` }, jingle);
                     this.xmpp.send(iq);
                 }
             }
