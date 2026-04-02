@@ -1,6 +1,7 @@
 const { client, xml } = require('@xmpp/client');
 const debug = require('@xmpp/debug');
 const { v4: uuidv4 } = require('uuid');
+const sdpTransform = require('sdp-transform');
 
 class JitsiClient {
     constructor(socket, roomName, displayName, domain = 'meet.jit.si') {
@@ -8,18 +9,18 @@ class JitsiClient {
         this.roomName = roomName.toLowerCase();
         this.displayName = displayName;
         this.domain = domain;
-        
-        // meet.jit.si üzerinde anonim giriş yapabilmek için "guest.meet.jit.si" domainini kullanmalıyız.
+
+        // meet.jit.si üzerinde anonim giriş yapabilmek için "guest.meet.jit.si".
         this.authDomain = this.domain === 'meet.jit.si' ? `guest.${this.domain}` : this.domain;
-        
+
         this.conferenceDomain = `conference.${this.domain}`;
         this.focusDomain = `focus.${this.domain}`;
         this.mucRoomJid = `${this.roomName}@${this.conferenceDomain}`;
-        
-        // Rastgele bir JID (jabber ID) kullanıcısı yarat
-        this.uid = uuidv4().slice(0, 8); 
+
+        // Rastgele bir JID kullanıcısı
+        this.uid = uuidv4().slice(0, 8);
         this.myJid = `${this.mucRoomJid}/${this.uid}`;
-        
+
         this.xmpp = null;
         this.jingleSessionId = null;
     }
@@ -34,7 +35,7 @@ class JitsiClient {
             // Jitsi'ye anonim bağlanmak için authDomain kullanılır.
         });
 
-        // Hata ayıklama logları (XMPP stanzalarını konsolda görmek için)
+        // loglar
         debug(this.xmpp, true);
 
         this.xmpp.on('error', err => {
@@ -63,7 +64,7 @@ class JitsiClient {
     joinMuc() {
         console.log(`Odaya Katılınıyor MUC: ${this.mucRoomJid}`);
 
-        // Odaya girerken Jicofo'ya (Jitsi beyin botuna) kendi yeteneklerimizi (RTP, Ekran Paylaşımı vs) söyleriz
+        // Odaya girerken Jicofo'ya kendi yeteneklerimizi (RTP, Ekran Paylaşımı vs) söyleriz
         const presenceMsg = xml('presence', { to: this.myJid },
             xml('x', { xmlns: 'http://jabber.org/protocol/muc' }),
             xml('c', { xmlns: 'http://jabber.org/protocol/caps', hash: 'sha-1', node: 'http://jitsi.org/jitsimeet', ver: 'dummy' }),
@@ -71,9 +72,8 @@ class JitsiClient {
         );
 
         this.xmpp.send(presenceMsg);
-        
-        // YENİ EK: Jicofo'nun (focus sunucusunun) sadece odaya girdiğimizde uyanmadığı senaryolara karşı,
-        // spesifik olarak bir konferans odası (allocate) oluşturmasını/bizi dahil etmesini emrediyoruz:
+
+        // spesifik olarak bir konferans odası oluşturmasını/bizi dahil etmesini emrediyoruz:
         console.log(`Jicofo'dan Conference Allocate (IQ) talebi ediliyor...`);
         const allocateIq = xml('iq', { to: this.focusDomain, type: 'set', id: 'allocate1' },
             xml('conference', { xmlns: 'http://jitsi.org/protocol/focus', room: this.mucRoomJid })
@@ -85,7 +85,7 @@ class JitsiClient {
     async handleXmppStanza(stanza) {
         if (stanza.is('iq')) {
             const type = stanza.attr('type');
-            
+
             // Jicofo bizden yeteneklerimizi (RTP, Jingle vs) öğrenmek istediğinde:
             if (type === 'get') {
                 const queryNode = stanza.getChild('query', 'http://jabber.org/protocol/disco#info');
@@ -112,19 +112,15 @@ class JitsiClient {
             // Eğer Jicofo bize bir görüşme (Offer) gönderdiyse
             if (jingleNode && jingleNode.attr('action') === 'session-initiate') {
                 console.log('Jicofo (Jitsi) size bir OFFER gönderdi! 📹');
-                
+
                 this.jingleSessionId = jingleNode.attr('sid');
                 const fromJicofoJid = stanza.attr('from'); // Örnek: focus@focus.meet.jit.si..
 
-                // -------------------------------------------------------------
-                // BURASI EN ÖNEMLİ KISIM (Jingle'dan WebRTC SDP'sine dönüşüm)
-                // 1. Gelen XML 'jingleNode' içinden Content/RTP SSRC'leri, ICE transport bilgilerini çekmelisiniz.
-                // 2. Bunu kendi client'ınızın (Android/iOS) anlayacağı Standart string "SDP" ye veya JSON'a çevirmelisiniz.
-                // -------------------------------------------------------------
-                
+                // Jingle'dan WebRTC SDP'sine dönüşüm
+
                 const sdpStringFromJicofo = this.convertJingleOfferToSdp(jingleNode);
 
-                // Bu SDP'yi sizin Android veya iOS cihazınıza yollayın (Socket.IO üzerinden)
+
                 this.socket.emit('jitsi-offer', {
                     sdpId: this.jingleSessionId,
                     type: 'offer',
@@ -133,14 +129,59 @@ class JitsiClient {
 
                 // XMPP Kuralları: "Offer'ı aldım" diye ufak bir 'result' dönmek zorundayız
                 this.xmpp.send(xml('iq', { type: 'result', to: fromJicofoJid, id: stanza.attr('id') }));
-                
-            } 
-            
-            // Eğer yeni bir kullanıcı girdiyse veya JVB yeni ICE adayları yolladıysa
+
+            }
+
+            // Eğer JVB yeni ICE adayları yolladıysa
             else if (jingleNode && jingleNode.attr('action') === 'transport-info') {
                 console.log('Jitsi Sunucusundan ICE Candidate Alındı 🌐');
-                // Sizin Android / iOS client'ınıza atın:
-                // this.socket.emit('jitsi-ice-candidate', rawCandidate);
+                jingleNode.getChildren('content').forEach(content => {
+                    const transport = content.getChild('transport');
+                    if (transport) {
+                        transport.getChildren('candidate').forEach(c => {
+                            // Basit bir candidate string yapısı oluşturuyoruz
+                            const protocol = c.attr('protocol') ? c.attr('protocol').toUpperCase() : 'UDP';
+                            const rawCandidate = `candidate:${c.attr('foundation')} ${c.attr('component')} ${protocol} ${c.attr('priority')} ${c.attr('ip')} ${c.attr('port')} typ ${c.attr('type')}`;
+
+                            this.socket.emit('webrtc-ice', [{
+                                from: stanza.attr('from') || 'jitsi-server',
+                                candidate: {
+                                    candidate: rawCandidate,
+                                    sdpMid: content.attr('name'),
+                                    sdpMLineIndex: content.attr('name') === 'video' ? 1 : 0
+                                }
+                            }]);
+                        });
+                    }
+                });
+
+                // XMPP Kuralları: "ICE Candidate bilgilerini aldım" diye 'result' dönmeliyiz
+                this.xmpp.send(xml('iq', { type: 'result', to: stanza.attr('from'), id: stanza.attr('id') }));
+            }
+            else if (jingleNode && (jingleNode.attr('action') === 'source-add' || jingleNode.attr('action') === 'source-remove')) {
+                console.log(`Jitsi Sunucusundan '${jingleNode.attr('action')}' aksiyonu alındı! (Yeni kaynak eklendi/çıktı)`);
+                // WebRTC istemcisine update notify
+                const midSourceObj = {};
+                jingleNode.getChildren('content').forEach(content => {
+                    const mid = content.attr('name');
+                    const desc = content.getChild('description');
+                    if (desc) {
+                        const ssrcs = desc.getChildren('source').map(s => s.attr('ssrc'));
+                        midSourceObj[mid] = ssrcs;
+                    }
+                });
+
+                this.socket.emit('jitsi-source-update', {
+                    action: jingleNode.attr('action'),
+                    sources: midSourceObj
+                });
+
+                this.xmpp.send(xml('iq', { type: 'result', to: stanza.attr('from'), id: stanza.attr('id') }));
+            }
+            // Diğer tüm Jingle aksiyonları için (session-info, vb.) hata dönmemesi adına result gönderelim
+            else if (jingleNode && jingleNode.attr('action')) {
+                console.log(`Jitsi Sunucusundan '${jingleNode.attr('action')}' aksiyonu alındı, kabul ediliyor.`);
+                this.xmpp.send(xml('iq', { type: 'result', to: stanza.attr('from'), id: stanza.attr('id') }));
             }
         }
     }
@@ -148,36 +189,262 @@ class JitsiClient {
     // Mobil Client'tan (Android/iOS) gelen "Answer"ı Jingle (XMPP) formatına çevirip Server'a yolla
     sendJingleAnswer(standardSdpString) {
         console.log('Mobil uygulamanızdan SDP Answer geldi, Jitsi\'ye XMPP formatında yollanıyor...');
-        
-        // -------------------------------------------------------------
-        // BURASI İKİNCİ ÖNEMLİ KISIM (Android WebRTC SDP'sini Jingle XML'e Çevirme)
-        // SdpString'i (SDP Transform paketi vb ile) pars edip, Jitsi Jingle "session-accept" XML formatına
-        // uygun şekilde paketlemelisiniz ki VideoBridge (JVB) sizin portlarınızı kabul etsin.
-        // -------------------------------------------------------------
+        try {
+            const sdpObj = sdpTransform.parse(standardSdpString);
+            const jingleSessionAccept = xml('jingle', { xmlns: 'urn:xmpp:jingle:1', action: 'session-accept', sid: this.jingleSessionId });
 
-        /*
-        const sessionAcceptIq = xml('iq', { to: this.mucRoomJid, type: 'set', id: 'answer1' },
-            xml('jingle', { xmlns: 'urn:xmpp:jingle:1', action: 'session-accept', sid: this.jingleSessionId }, 
-                // ... BURAYA SDP İÇİNDEKİ SSRC VE TRANSPORT NODE'LARI DİNAMİK OLARAK GELECEK ...
-            )
-        );
-        this.xmpp.send(sessionAcceptIq);
-        */
-        console.log("Jingle Answer gönderildi (Örnek yorum satırı)");
+            if (sdpObj.media) {
+                sdpObj.media.forEach(m => {
+                    const content = xml('content', { name: m.mid, creator: 'initiator' });
+
+                    const description = xml('description', { xmlns: 'urn:xmpp:jingle:apps:rtp:1', media: m.type });
+                    if (m.rtp) {
+                        m.rtp.forEach(r => {
+                            const ptAttrs = { id: r.payload.toString(), name: r.codec, clockrate: (r.rate || 90000).toString() };
+                            if (r.encoding) ptAttrs.channels = r.encoding.toString();
+                            const payloadNode = xml('payload-type', ptAttrs);
+
+                            if (m.fmtp) {
+                                const fmtp = m.fmtp.find(f => f.payload === r.payload);
+                                if (fmtp && fmtp.config) {
+                                    fmtp.config.split(';').forEach(param => {
+                                        const parts = param.split('=');
+                                        if (parts.length === 2) {
+                                            payloadNode.append(xml('parameter', { name: parts[0].trim(), value: parts[1].trim() }));
+                                        }
+                                    });
+                                }
+                            }
+                            if (m.rtcpFb) {
+                                m.rtcpFb.filter(fb => fb.payload === r.payload).forEach(fb => {
+                                    const attrs = { xmlns: 'urn:xmpp:jingle:apps:rtp:rtcp-fb:0', type: fb.type };
+                                    if (fb.subtype) attrs.subtype = fb.subtype;
+                                    payloadNode.append(xml('rtcp-fb', attrs));
+                                });
+                            }
+                            description.append(payloadNode);
+                        });
+                    }
+
+                    if (m.ext) {
+                        m.ext.forEach(ext => {
+                            description.append(xml('rtp-hdrext', { xmlns: 'urn:xmpp:jingle:apps:rtp:rtp-hdrext:0', id: ext.value.toString(), uri: ext.uri }));
+                        });
+                    }
+
+                    if (m.ssrcs && m.ssrcs.length > 0) {
+                        const ssrcObj = {};
+                        m.ssrcs.forEach(s => {
+                            if (!ssrcObj[s.id]) ssrcObj[s.id] = [];
+                            ssrcObj[s.id].push(s);
+                        });
+                        Object.keys(ssrcObj).forEach(ssrcId => {
+                            const source = xml('source', { xmlns: 'urn:xmpp:jingle:apps:rtp:ssma:0', ssrc: ssrcId });
+                            ssrcObj[ssrcId].forEach(attr => {
+                                source.append(xml('parameter', { name: attr.attribute, value: attr.value || '' }));
+                            });
+                            description.append(source);
+                        });
+                    }
+                    if (m.ssrcGroups && m.ssrcGroups.length > 0) {
+                        m.ssrcGroups.forEach(sg => {
+                            const group = xml('ssrc-group', { xmlns: 'urn:xmpp:jingle:apps:rtp:ssma:0', semantics: sg.semantics });
+                            if (sg.ssrcs) {
+                                sg.ssrcs.split(' ').forEach(src => {
+                                    group.append(xml('source', { ssrc: src }));
+                                });
+                            }
+                            description.append(group);
+                        });
+                    }
+
+
+                    const transport = xml('transport', { xmlns: 'urn:xmpp:jingle:transports:ice-udp:1', ufrag: m.iceUfrag, pwd: m.icePwd });
+                    if (m.fingerprint) {
+                        transport.append(xml('fingerprint', { xmlns: 'urn:xmpp:jingle:apps:dtls:0', hash: m.fingerprint.type, setup: m.setup || 'active' }, m.fingerprint.hash));
+                    }
+
+                    content.append(description);
+                    content.append(transport);
+                    jingleSessionAccept.append(content);
+                });
+            }
+
+            const sessionAcceptIq = xml('iq', { to: this.mucRoomJid, type: 'set', id: `answer${uuidv4().substring(0, 8)}` }, jingleSessionAccept);
+            this.xmpp.send(sessionAcceptIq);
+            console.log("Jingle Answer gönderildi!");
+        } catch (error) {
+            console.error("SDP Answer Jingle dönüştürme hatası: ", error);
+        }
     }
 
     // Mobil Client'tan (Android) gelen ICE candidate'yi Jitsi'ye yolla
-    sendIceCandidate(candidateJson) {
-        // XML tipinde XEP-0167 transport-info stanzası oluşturun ve Jicofo'ya yollayın.
-         console.log('Mobil ICE candidate XMPP\'ye çevrilip iletiliyor...');
+    sendIceCandidate(candidateObj) {
+        console.log('Mobil ICE candidate XMPP\'ye çevrilip iletiliyor...');
+        try {
+            let candidateStr = candidateObj.candidate || candidateObj;
+            if (!candidateStr.includes('candidate:')) return;
+
+            const parsedSdp = sdpTransform.parse(`v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\nm=audio 1 RTP/SAVPF 111\r\na=${candidateStr}`);
+            if (parsedSdp.media && parsedSdp.media[0] && parsedSdp.media[0].candidates) {
+                const parsedCandidate = parsedSdp.media[0].candidates[0];
+
+                if (parsedCandidate) {
+                    const transport = xml('transport', { xmlns: 'urn:xmpp:jingle:transports:ice-udp:1' },
+                        xml('candidate', {
+                            foundation: parsedCandidate.foundation,
+                            component: parsedCandidate.component.toString(),
+                            protocol: parsedCandidate.transport.toLowerCase(),
+                            priority: parsedCandidate.priority.toString(),
+                            ip: parsedCandidate.ip,
+                            port: parsedCandidate.port.toString(),
+                            type: parsedCandidate.type,
+                            generation: '0',
+                            network: '1'
+                        })
+                    );
+
+                    const mid = candidateObj.sdpMid || 'audio';
+                    const jingle = xml('jingle', { xmlns: 'urn:xmpp:jingle:1', action: 'transport-info', sid: this.jingleSessionId },
+                        xml('content', { name: mid, creator: 'initiator' }, transport)
+                    );
+
+                    const iq = xml('iq', { to: this.mucRoomJid, type: 'set', id: `ice${uuidv4().substring(0, 8)}` }, jingle);
+                    this.xmpp.send(iq);
+                }
+            }
+        } catch (error) {
+            console.error("ICE Candidate gönderme hatası: ", error);
+        }
     }
 
-    convertJingleOfferToSdp(jingleXmlNode) {
-        // NOT: Bu dönüşüm tam zamanlı bir Jitsi parser'ı (lib-jitsi-meet) tarafından yapılır.
-        // Sıfırdan SDP dönüştürmek karmaşık bir dizgi operasyonudur.
-        // Jitsi'nin "session-initiate" stanzasındaki <content>, <description> (audio/video rtpmap), <transport> (ICE/DTLS) 
-        // öğelerini parse ederek m=audio ... m=video... standart sdp metni olarak hazırlamalısınız.
-        return "v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n(Buraya parse edilmiş SDP gelecek)";
+    convertJingleOfferToSdp(jingleNode) {
+        try {
+            const sdpObj = {
+                version: 0,
+                origin: { username: '-', sessionId: '0', sessionVersion: 0, netType: 'IN', ipVer: 4, address: '0.0.0.0' },
+                name: '-',
+                timing: { start: 0, stop: 0 },
+                groups: [{ type: 'BUNDLE', mids: jingleNode.getChildren('content').map(c => c.attr('name')).join(' ') }],
+                msidSemantic: { semantic: 'WMS', token: '*' },
+                media: []
+            };
+
+            jingleNode.getChildren('content').forEach(content => {
+                const desc = content.getChild('description');
+                const transport = content.getChild('transport');
+
+                if (!desc || !transport) return;
+
+                const media = {
+                    type: desc.attr('media'),
+                    port: 9,
+                    protocol: 'UDP/TLS/RTP/SAVPF',
+                    payloads: '',
+                    mid: content.attr('name'),
+                    rtcpMux: 'rtcp-mux',
+                    rtp: [],
+                    fmtp: [],
+                    ext: [],
+                    candidates: [],
+                    connection: { version: 4, ip: '0.0.0.0' },
+                    direction: 'sendrecv'
+                };
+
+                media.iceUfrag = transport.attr('ufrag');
+                media.icePwd = transport.attr('pwd');
+                media.iceOptions = "trickle";
+
+                const fp = transport.getChild('fingerprint');
+                if (fp) {
+                    media.fingerprint = { type: fp.attr('hash'), hash: fp.getText() };
+                    media.setup = fp.attr('setup') || 'actpass';
+                }
+
+                transport.getChildren('candidate').forEach(c => {
+                    media.candidates.push({
+                        foundation: c.attr('foundation'),
+                        component: parseInt(c.attr('component') || '1'),
+                        transport: (c.attr('protocol') || 'udp').toUpperCase(),
+                        priority: parseInt(c.attr('priority') || '1'),
+                        ip: c.attr('ip'),
+                        port: parseInt(c.attr('port') || '1'),
+                        type: c.attr('type') || 'host'
+                    });
+                });
+
+                const payloadTypes = desc.getChildren('payload-type');
+                media.payloads = payloadTypes.map(p => p.attr('id')).join(' ');
+
+                payloadTypes.forEach(p => {
+                    const id = parseInt(p.attr('id'));
+                    media.rtp.push({
+                        payload: id,
+                        codec: p.attr('name'),
+                        rate: parseInt(p.attr('clockrate') || '90000'),
+                        encoding: p.attr('channels') ? parseInt(p.attr('channels')) : null
+                    });
+
+                    let fmtpParams = [];
+                    p.getChildren('parameter').forEach(param => {
+                        fmtpParams.push(`${param.attr('name')}=${param.attr('value')}`);
+                    });
+                    if (fmtpParams.length > 0) {
+                        media.fmtp.push({
+                            payload: id,
+                            config: fmtpParams.join(';')
+                        });
+                    }
+
+                    p.getChildren('rtcp-fb').forEach(rtcp => {
+                        const fb = { payload: id, type: rtcp.attr('type') };
+                        if (rtcp.attr('subtype')) fb.subtype = rtcp.attr('subtype');
+                        media.rtcpFb = media.rtcpFb || [];
+                        media.rtcpFb.push(fb);
+                    });
+                });
+
+                desc.getChildren('rtp-hdrext').forEach(ext => {
+                    media.ext.push({
+                        value: parseInt(ext.attr('id')),
+                        uri: ext.attr('uri')
+                    });
+                });
+
+                const ssrcs = desc.getChildren('source');
+                if (ssrcs.length > 0) {
+                    media.ssrcs = [];
+                    ssrcs.forEach(src => {
+                        const ssrcVal = parseInt(src.attr('ssrc'));
+                        src.getChildren('parameter').forEach(param => {
+                            media.ssrcs.push({
+                                id: ssrcVal,
+                                attribute: param.attr('name'),
+                                value: param.attr('value')
+                            });
+                        });
+                    });
+                }
+
+                const ssrcGroups = desc.getChildren('ssrc-group');
+                if (ssrcGroups.length > 0) {
+                    media.ssrcGroups = [];
+                    ssrcGroups.forEach(sg => {
+                        media.ssrcGroups.push({
+                            semantics: sg.attr('semantics'),
+                            ssrcs: sg.getChildren('source').map(s => s.attr('ssrc')).join(' ')
+                        });
+                    });
+                }
+
+                sdpObj.media.push(media);
+            });
+
+            return sdpTransform.write(sdpObj);
+        } catch (error) {
+            console.error("SDP dönüştürme hatası: ", error);
+            return "v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n";
+        }
     }
 
     disconnect() {
