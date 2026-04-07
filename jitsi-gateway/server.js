@@ -9,7 +9,7 @@ app.use(cors());
 
 const server = http.createServer(app);
 
-// Sizin Native uygulamalarınızın (Android/iOS) bağlanacağı Socket.IO sunucusu
+// Socket.IO sunucusu
 const io = new Server(server, {
     cors: {
         origin: "*",
@@ -21,7 +21,7 @@ const io = new Server(server, {
 io.on('connection', (socket) => {
     console.log(`Yeni Mobile Client bağlandı: ${socket.id}`);
 
-    // Her mobile client için bağımsız bir Jitsi XMPP bağlantısı tutuyoruz
+    // Her mobile client için bağımsız bir Jitsi XMPP bağlantısı 
     let jitsiSession = null;
 
     // Mobil uygulama odaya girmek istediğinde

@@ -17,7 +17,7 @@ class JitsiClient {
         this.focusDomain = `focus.${this.domain}`;
         this.mucRoomJid = `${this.roomName}@${this.conferenceDomain}`;
 
-        // Rastgele bir JID kullanıcısı - daha uzun UID ile çakışmayı önle
+        // Rastgele bir JID kullanıcısı
         this.uid = uuidv4().replace(/-/g, '').slice(0, 8);
         this.myJid = `${this.mucRoomJid}/${this.uid}`;
 
@@ -29,7 +29,7 @@ class JitsiClient {
     }
 
     connect() {
-        // Jitsi'nin varsayılan WebSocket XMPP Endpoint'i. Bazen odanın URL parametresi olarak geçilmesi gerekir.
+        // Jitsi'nin varsayılan WebSocket XMPP Endpoint'i.
         const serviceUrl = `wss://${this.domain}/xmpp-websocket?room=${this.roomName}`;
 
         this.xmpp = client({
@@ -68,7 +68,6 @@ class JitsiClient {
     joinMuc() {
         console.log(`Odaya Katılınıyor MUC: ${this.mucRoomJid}`);
 
-        // Odaya girerken Jicofo'ya kendi yeteneklerimizi (RTP, Ekran Paylaşımı vs) söyleriz
         // Jitsi'nin güncel sürümleri SourceInfo, codecList ve audiomuted/videomuted bekler
         const presenceMsg = xml('presence', { to: this.myJid },
             xml('x', { xmlns: 'http://jabber.org/protocol/muc' }),
