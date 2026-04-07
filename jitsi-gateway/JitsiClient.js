@@ -17,13 +17,15 @@ class JitsiClient {
         this.focusDomain = `focus.${this.domain}`;
         this.mucRoomJid = `${this.roomName}@${this.conferenceDomain}`;
 
-        // Rastgele bir JID kullanıcısı
-        this.uid = uuidv4().slice(0, 8);
+        // Rastgele bir JID kullanıcısı - daha uzun UID ile çakışmayı önle
+        this.uid = uuidv4().replace(/-/g, '').slice(0, 8);
         this.myJid = `${this.mucRoomJid}/${this.uid}`;
 
         this.xmpp = null;
         this.jingleSessionId = null;
         this.jicofoJid = null;
+        this.boundJid = null; // XMPP bind sonucu alınan tam JID
+        this.localSSRCs = {}; // { audio: [ssrc1, ...], video: [ssrc1, ...] }
     }
 
     connect() {
@@ -52,7 +54,8 @@ class JitsiClient {
         });
 
         this.xmpp.on('online', address => {
-            console.log(`XMPP'ye Bağlanıldı 🟢 Kendim: ${address.toString()}`);
+            this.boundJid = address.toString();
+            console.log(`XMPP'ye Bağlanıldı 🟢 Kendim: ${this.boundJid}`);
             this.socket.emit('gateway-status', { status: 'XMPP Connected' });
 
             // Bağlandıktan sonra hemen ilgili odaya (MUC - Multi User Chat) gir
@@ -66,10 +69,18 @@ class JitsiClient {
         console.log(`Odaya Katılınıyor MUC: ${this.mucRoomJid}`);
 
         // Odaya girerken Jicofo'ya kendi yeteneklerimizi (RTP, Ekran Paylaşımı vs) söyleriz
+        // Jitsi'nin güncel sürümleri SourceInfo, codecList ve audiomuted/videomuted bekler
         const presenceMsg = xml('presence', { to: this.myJid },
             xml('x', { xmlns: 'http://jabber.org/protocol/muc' }),
             xml('c', { xmlns: 'http://jabber.org/protocol/caps', hash: 'sha-1', node: 'http://jitsi.org/jitsimeet', ver: 'dummy' }),
-            xml('nick', { xmlns: 'http://jabber.org/protocol/nick' }, this.displayName)
+            xml('nick', { xmlns: 'http://jabber.org/protocol/nick' }, this.displayName),
+            // Desteklenen codec listesi
+            xml('jitsi_participant_codecList', {}, 'vp8,vp9,h264'),
+            // Audio/Video mute durumunu bildir (false = açık)
+            xml('audiomuted', { xmlns: 'http://jitsi.org/jitmeet/audio' }, 'false'),
+            xml('videomuted', { xmlns: 'http://jitsi.org/jitmeet/video' }, 'false'),
+            // SourceInfo - başlangıçta boş obje, session-accept sonrası güncellenir
+            xml('SourceInfo', {}, JSON.stringify({}))
         );
 
         this.xmpp.send(presenceMsg);
@@ -82,10 +93,49 @@ class JitsiClient {
         this.xmpp.send(allocateIq);
     }
 
+    // Session-accept sonrası presence güncelleme - video/audio kaynaklarının muted durumunu bildir
+    updatePresenceWithSources() {
+        const sourceInfo = {};
+        sourceInfo[`${this.uid}-v0`] = { muted: false };
+        sourceInfo[`${this.uid}-a0`] = { muted: false };
+
+        console.log(`Presence güncelleniyor SourceInfo ile: ${JSON.stringify(sourceInfo)}`);
+
+        const presenceUpdate = xml('presence', { to: this.myJid },
+            xml('x', { xmlns: 'http://jabber.org/protocol/muc' }),
+            xml('c', { xmlns: 'http://jabber.org/protocol/caps', hash: 'sha-1', node: 'http://jitsi.org/jitsimeet', ver: 'dummy' }),
+            xml('nick', { xmlns: 'http://jabber.org/protocol/nick' }, this.displayName),
+            xml('jitsi_participant_codecList', {}, 'vp8,vp9,h264'),
+            xml('audiomuted', { xmlns: 'http://jitsi.org/jitmeet/audio' }, 'false'),
+            xml('videomuted', { xmlns: 'http://jitsi.org/jitmeet/video' }, 'false'),
+            xml('SourceInfo', {}, JSON.stringify(sourceInfo))
+        );
+
+        this.xmpp.send(presenceUpdate);
+    }
+
     // Gelen XMPP Paketlerini (Jingle/SDP) Yakala
     async handleXmppStanza(stanza) {
+        // Presence error handling (conflict durumunda yeni UID ile tekrar dene)
+        if (stanza.is('presence') && stanza.attr('type') === 'error') {
+            const errorNode = stanza.getChild('error');
+            if (errorNode && errorNode.getChild('conflict', 'urn:ietf:params:xml:ns:xmpp-stanzas')) {
+                console.log('⚠️ Presence conflict! Yeni UID ile tekrar odaya katılınıyor...');
+                this.uid = uuidv4().replace(/-/g, '').slice(0, 8);
+                this.myJid = `${this.mucRoomJid}/${this.uid}`;
+                setTimeout(() => this.joinMuc(), 500);
+                return;
+            }
+        }
+
         if (stanza.is('iq')) {
             const type = stanza.attr('type');
+
+            // IQ error'ları logla (debug amaçlı)
+            if (type === 'error') {
+                console.log(`⚠️ IQ Error alındı from=${stanza.attr('from')}, id=${stanza.attr('id')}`);
+                return;
+            }
 
             // Jicofo bizden yeteneklerimizi (RTP, Jingle vs) öğrenmek istediğinde:
             if (type === 'get') {
@@ -100,7 +150,13 @@ class JitsiClient {
                             xml('feature', { var: 'urn:xmpp:jingle:apps:rtp:audio' }),
                             xml('feature', { var: 'urn:xmpp:jingle:apps:rtp:video' }),
                             xml('feature', { var: 'urn:xmpp:jingle:transports:ice-udp:1' }),
-                            xml('feature', { var: 'urn:ietf:rfc:5761' }) // rtcp-mux
+                            xml('feature', { var: 'urn:xmpp:jingle:apps:dtls:0' }),
+                            xml('feature', { var: 'urn:xmpp:jingle:apps:rtp:msid:0' }),
+                            xml('feature', { var: 'urn:xmpp:jingle:apps:rtp:ssma:0' }),
+                            xml('feature', { var: 'urn:xmpp:jingle:apps:grouping:0' }),
+                            xml('feature', { var: 'urn:ietf:rfc:5761' }), // rtcp-mux
+                            xml('feature', { var: 'http://jitsi.org/protocol/audio-mute' }),
+                            xml('feature', { var: 'http://jitsi.org/protocol/video-mute' })
                         )
                     );
                     this.xmpp.send(response);
@@ -122,11 +178,16 @@ class JitsiClient {
 
                 const sdpStringFromJicofo = this.convertJingleOfferToSdp(jingleNode);
 
+                console.log('=== OLUŞTURULAN SDP OFFER ===');
+                console.log(sdpStringFromJicofo.substring(0, 500));
+                console.log('=== SDP OFFER SONU ===');
 
-                this.socket.emit('jitsi-offer', {
-                    sdpId: this.jingleSessionId,
-                    type: 'offer',
-                    sdp: sdpStringFromJicofo
+                this.socket.emit('webrtc-offer', {
+                    from: 'jitsi-server',
+                    offer: {
+                        type: 'offer',
+                        sdp: sdpStringFromJicofo
+                    }
                 });
 
                 // XMPP Kuralları: "Offer'ı aldım" diye ufak bir 'result' dönmek zorundayız
@@ -145,14 +206,14 @@ class JitsiClient {
                             const protocol = c.attr('protocol') ? c.attr('protocol').toUpperCase() : 'UDP';
                             const rawCandidate = `candidate:${c.attr('foundation')} ${c.attr('component')} ${protocol} ${c.attr('priority')} ${c.attr('ip')} ${c.attr('port')} typ ${c.attr('type')}`;
 
-                            this.socket.emit('webrtc-ice', [{
+                            this.socket.emit('webrtc-ice', {
                                 from: stanza.attr('from') || 'jitsi-server',
                                 candidate: {
                                     candidate: rawCandidate,
                                     sdpMid: content.attr('name'),
                                     sdpMLineIndex: content.attr('name') === 'video' ? 1 : 0
                                 }
-                            }]);
+                            });
                         });
                     }
                 });
@@ -193,7 +254,19 @@ class JitsiClient {
         console.log('Mobil uygulamanızdan SDP Answer geldi, Jitsi\'ye XMPP formatında yollanıyor...');
         try {
             const sdpObj = sdpTransform.parse(standardSdpString);
-            const jingleSessionAccept = xml('jingle', { xmlns: 'urn:xmpp:jingle:1', action: 'session-accept', sid: this.jingleSessionId });
+
+            console.log('=== GELEN SDP ANSWER (ilk 500 karakter) ===');
+            console.log(standardSdpString.substring(0, 500));
+            console.log('=== SDP ANSWER SONU ===');
+
+            // session-accept'e initiator ve responder ekle - Jitsi bunları bekler
+            const jingleSessionAccept = xml('jingle', {
+                xmlns: 'urn:xmpp:jingle:1',
+                action: 'session-accept',
+                sid: this.jingleSessionId,
+                initiator: this.jicofoJid,
+                responder: this.boundJid || this.myJid
+            });
 
             if (sdpObj.media) {
                 sdpObj.media.forEach(m => {
@@ -228,11 +301,19 @@ class JitsiClient {
                         });
                     }
 
+                    // rtcp-mux - Jitsi bunu bekler
+                    if (m.rtcpMux) {
+                        description.append(xml('rtcp-mux'));
+                    }
+
                     if (m.ext) {
                         m.ext.forEach(ext => {
                             description.append(xml('rtp-hdrext', { xmlns: 'urn:xmpp:jingle:apps:rtp:rtp-hdrext:0', id: ext.value.toString(), uri: ext.uri }));
                         });
                     }
+
+                    // SSRC bilgileri - Jitsi source naming convention: {uid}-v0, {uid}-a0
+                    const sourceName = `${this.uid}-${m.type === 'video' ? 'v' : 'a'}0`;
 
                     if (m.ssrcs && m.ssrcs.length > 0) {
                         const ssrcObj = {};
@@ -240,13 +321,37 @@ class JitsiClient {
                             if (!ssrcObj[s.id]) ssrcObj[s.id] = [];
                             ssrcObj[s.id].push(s);
                         });
+
+                        // SSRC'leri kaydet (presence güncellemesi için)
+                        if (!this.localSSRCs[m.type]) this.localSSRCs[m.type] = [];
+
                         Object.keys(ssrcObj).forEach(ssrcId => {
-                            const source = xml('source', { xmlns: 'urn:xmpp:jingle:apps:rtp:ssma:0', ssrc: ssrcId });
+                            this.localSSRCs[m.type].push(ssrcId);
+
+                            // Source'a name ve videoType attribute'ları ekle
+                            const sourceAttrs = {
+                                xmlns: 'urn:xmpp:jingle:apps:rtp:ssma:0',
+                                ssrc: ssrcId,
+                                name: sourceName
+                            };
+                            if (m.type === 'video') {
+                                sourceAttrs.videoType = 'camera';
+                            }
+                            const source = xml('source', sourceAttrs);
+
+                            // ssrc-info ekle (Jitsi'nin kullandığı özel element)
+                            source.append(xml('ssrc-info', {
+                                owner: this.uid,
+                                xmlns: 'http://jitsi.org/jitmeet'
+                            }));
+
                             ssrcObj[ssrcId].forEach(attr => {
                                 source.append(xml('parameter', { name: attr.attribute, value: attr.value || '' }));
                             });
                             description.append(source);
                         });
+
+                        console.log(`${m.type} için ${Object.keys(ssrcObj).length} SSRC bulundu, source name: ${sourceName}`);
                     }
                     if (m.ssrcGroups && m.ssrcGroups.length > 0) {
                         m.ssrcGroups.forEach(sg => {
@@ -302,7 +407,14 @@ class JitsiClient {
 
             const sessionAcceptIq = xml('iq', { to: this.jicofoJid, type: 'set', id: `answer${uuidv4().substring(0, 8)}` }, jingleSessionAccept);
             this.xmpp.send(sessionAcceptIq);
-            console.log("Jingle Answer gönderildi (ICE ve BUNDLE dahil!)");
+            console.log("Jingle Answer gönderildi (ICE, BUNDLE, source-name dahil!)");
+
+            // Session-accept gönderdikten sonra presence'ı source bilgileriyle güncelle
+            // Bu sayede Jitsi UI bizim videomuzu "muted" değil "active" olarak gösterir
+            setTimeout(() => {
+                this.updatePresenceWithSources();
+            }, 500);
+
         } catch (error) {
             console.error("SDP Answer Jingle dönüştürme hatası: ", error);
         }

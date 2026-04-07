@@ -14,12 +14,13 @@ const io = new Server(server, {
     cors: {
         origin: "*",
         methods: ["GET", "POST"]
-    }
+    },
+    allowEIO3: true
 });
 
 io.on('connection', (socket) => {
     console.log(`Yeni Mobile Client bağlandı: ${socket.id}`);
-    
+
     // Her mobile client için bağımsız bir Jitsi XMPP bağlantısı tutuyoruz
     let jitsiSession = null;
 
@@ -31,23 +32,25 @@ io.on('connection', (socket) => {
         const jitsiDomain = data.jitsiDomain || 'meet.jit.si';
 
         console.log(`${socket.id} adlı kullanıcı, Jitsi'deki ${roomName} odasına katılmak istiyor.`);
-        
+
         // Jitsi XMPP Client'ını Başlat (Gateway Köprüsü)
         jitsiSession = new JitsiClient(socket, roomName, displayName, jitsiDomain || 'meet.jit.si');
         jitsiSession.connect();
     });
 
     // Mobil uygulamadan Jitsi'ye yollanacak SDP (Answer) formatlama vb
-    socket.on('answer', (data) => {
+    socket.on('webrtc-answer', (data) => {
         if (jitsiSession) {
-            jitsiSession.sendJingleAnswer(data.sdp);
+            const sdp = (data.answer && data.answer.sdp) ? data.answer.sdp : data.sdp;
+            jitsiSession.sendJingleAnswer(sdp);
             console.log(`SDP Answer alındı ve Jitsi Jicofo'ya iletiliyor: ${socket.id}`);
         }
     });
 
     // Native WebRTC'den çıkan ICE Candidate'leri Jitsi serverlarına (JVB) iletme
-    socket.on('ice-candidate', (candidate) => {
+    socket.on('webrtc-ice', (data) => {
         if (jitsiSession) {
+            const candidate = data.candidate || data;
             jitsiSession.sendIceCandidate(candidate);
             console.log(`ICE Candidate Jitsi'ye yollanıyor: ${socket.id}`);
         }
