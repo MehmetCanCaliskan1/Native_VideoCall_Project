@@ -508,6 +508,17 @@ class RoomActivity : AppCompatActivity(), RtcListener {
         }
     }
 
+    // UNIFIED_PLAN modunda onTrack ile gelen VideoTrack buraya gelir
+    override fun onAddRemoteVideoTrack(videoTrack: org.webrtc.VideoTrack) {
+        Log.d(TAG, "onAddRemoteVideoTrack — UNIFIED_PLAN remote video alındı")
+        runOnUiThread {
+            waitingOverlay.visibility = View.GONE
+            remoteView.visibility = View.VISIBLE
+        }
+        videoTrack.setEnabled(true)
+        videoTrack.addSink(remoteView)
+    }
+
     override fun onRemoveRemoteStream() {
         runOnUiThread {
             // 1. Karşı tarafın görüntüsünü temizle ve görünmez yap

@@ -3,6 +3,7 @@ package com.example.myapplication.webrtc
 import android.util.Log
 import com.example.myapplication.BuildConfig
 import org.webrtc.*
+import org.webrtc.RtpTransceiver
 
 class WebRtcPeer(
     factory: PeerConnectionFactory,
@@ -27,12 +28,14 @@ class WebRtcPeer(
                     .createIceServer()
             )
 
-           iceServers.add(
-                PeerConnection.IceServer.builder(BuildConfig.TURN_URI)
-                    .setUsername(BuildConfig.TURN_USERNAME)
-                    .setPassword(BuildConfig.TURN_PASSWORD)
-                    .createIceServer()
-            )
+           if (BuildConfig.TURN_URI.isNotEmpty()) {
+               iceServers.add(
+                    PeerConnection.IceServer.builder(BuildConfig.TURN_URI)
+                        .setUsername(BuildConfig.TURN_USERNAME)
+                        .setPassword(BuildConfig.TURN_PASSWORD)
+                        .createIceServer()
+                )
+           }
 
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             iceCandidatePoolSize = 2
@@ -162,12 +165,27 @@ class WebRtcPeer(
         peerConnection.removeIceCandidates(candidates)
     }
 
+    // PLAN-B geriye dönük uyumluluk (bazı durumlarda hala çağrılabilir)
     override fun onAddStream(stream: MediaStream) {
+        Log.d(TAG, "onAddStream (PLAN-B) çağrıldı, track sayısı: video=${stream.videoTracks.size}")
         listener.onAddRemoteStream(stream)
     }
 
     override fun onRemoveStream(stream: MediaStream) {
         listener.onRemoveRemoteStream()
+    }
+
+    // KRİTİK: UNIFIED_PLAN modunda remote track'ler onTrack ile gelir, onAddStream ÇAĞRILMAZ!
+    override fun onTrack(transceiver: RtpTransceiver) {
+        val track = transceiver.receiver?.track() ?: return
+        Log.d(TAG, "onTrack: kind=${track.kind()}, id=${track.id()}, enabled=${track.enabled()}")
+
+        if (track.kind() == MediaStreamTrack.VIDEO_TRACK_KIND) {
+            val videoTrack = track as VideoTrack
+            Log.d(TAG, "onTrack: Remote VIDEO track bulundu, listener'a iletiliyor")
+            // MediaStream constructor Long bekler, direkt VideoTrack iletiyoruz
+            listener.onAddRemoteVideoTrack(videoTrack)
+        }
     }
 
     override fun onIceConnectionReceivingChange(receiving: Boolean) {}

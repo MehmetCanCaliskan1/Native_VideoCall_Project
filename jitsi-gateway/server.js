@@ -33,6 +33,13 @@ io.on('connection', (socket) => {
 
         console.log(`${socket.id} adlı kullanıcı, Jitsi'deki ${roomName} odasına katılmak istiyor.`);
 
+        // Eski bir oturum varsa önce kapat (yoksa Jitsi'de çift katılımcı görünür)
+        if (jitsiSession) {
+            console.log(`Eski Jitsi oturumu temizleniyor: ${socket.id}`);
+            try { jitsiSession.disconnect(); } catch(e) {}
+            jitsiSession = null;
+        }
+
         // Jitsi XMPP Client'ını Başlat (Gateway Köprüsü)
         jitsiSession = new JitsiClient(socket, roomName, displayName, jitsiDomain || 'meet.jit.si');
         jitsiSession.connect();

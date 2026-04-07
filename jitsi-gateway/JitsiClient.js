@@ -26,6 +26,8 @@ class JitsiClient {
         this.jicofoJid = null;
         this.boundJid = null; // XMPP bind sonucu alınan tam JID
         this.localSSRCs = {}; // { audio: [ssrc1, ...], video: [ssrc1, ...] }
+        this.hasMucJoined = false; // Tek seferlik MUC join kontrolü
+        this.isDisconnecting = false; // disconnect() çağrıldı mı kontrolü
     }
 
     connect() {
@@ -54,12 +56,22 @@ class JitsiClient {
         });
 
         this.xmpp.on('online', address => {
+            if (this.isDisconnecting) {
+                console.log(`Disconnect edildi, online event'i yoksayılıyor.`);
+                return;
+            }
+
             this.boundJid = address.toString();
             console.log(`XMPP'ye Bağlanıldı 🟢 Kendim: ${this.boundJid}`);
             this.socket.emit('gateway-status', { status: 'XMPP Connected' });
 
-            // Bağlandıktan sonra hemen ilgili odaya (MUC - Multi User Chat) gir
-            this.joinMuc();
+            // Sadece ilk kez bağlanınca MUC'a katıl (XMPP reconnect'te çift katılımı önler)
+            if (!this.hasMucJoined) {
+                this.hasMucJoined = true;
+                this.joinMuc();
+            } else {
+                console.log('XMPP yeniden bağlantı - MUC join atlanıyor (çift katılımı önler)');
+            }
         });
 
         this.xmpp.start().catch(console.error);
@@ -68,18 +80,24 @@ class JitsiClient {
     joinMuc() {
         console.log(`Odaya Katılınıyor MUC: ${this.mucRoomJid}`);
 
+        // Başlangıçta kaynak bilgilerini bildiriyoruz (boş SourceInfo host'un kamerasini bloklar)
+        const initialSourceInfo = {};
+        initialSourceInfo[`${this.uid}-v0`] = { muted: false, videoType: 'camera' };
+        initialSourceInfo[`${this.uid}-a0`] = { muted: false };
+
         // Jitsi'nin güncel sürümleri SourceInfo, codecList ve audiomuted/videomuted bekler
         const presenceMsg = xml('presence', { to: this.myJid },
             xml('x', { xmlns: 'http://jabber.org/protocol/muc' }),
             xml('c', { xmlns: 'http://jabber.org/protocol/caps', hash: 'sha-1', node: 'http://jitsi.org/jitsimeet', ver: 'dummy' }),
             xml('nick', { xmlns: 'http://jabber.org/protocol/nick' }, this.displayName),
+            xml('stats-id', { xmlns: 'http://jitsi.org/jitmeet/stats' }, this.uid),
             // Desteklenen codec listesi
             xml('jitsi_participant_codecList', {}, 'vp8,vp9,h264'),
             // Audio/Video mute durumunu bildir (false = açık)
             xml('audiomuted', { xmlns: 'http://jitsi.org/jitmeet/audio' }, 'false'),
             xml('videomuted', { xmlns: 'http://jitsi.org/jitmeet/video' }, 'false'),
-            // SourceInfo - başlangıçta boş obje, session-accept sonrası güncellenir
-            xml('SourceInfo', {}, JSON.stringify({}))
+            // SourceInfo - başlangıçtan itibaren dolu gönder
+            xml('SourceInfo', {}, JSON.stringify(initialSourceInfo))
         );
 
         this.xmpp.send(presenceMsg);
@@ -95,7 +113,7 @@ class JitsiClient {
     // Session-accept sonrası presence güncelleme - video/audio kaynaklarının muted durumunu bildir
     updatePresenceWithSources() {
         const sourceInfo = {};
-        sourceInfo[`${this.uid}-v0`] = { muted: false };
+        sourceInfo[`${this.uid}-v0`] = { muted: false, videoType: 'camera' };
         sourceInfo[`${this.uid}-a0`] = { muted: false };
 
         console.log(`Presence güncelleniyor SourceInfo ile: ${JSON.stringify(sourceInfo)}`);
@@ -104,6 +122,7 @@ class JitsiClient {
             xml('x', { xmlns: 'http://jabber.org/protocol/muc' }),
             xml('c', { xmlns: 'http://jabber.org/protocol/caps', hash: 'sha-1', node: 'http://jitsi.org/jitsimeet', ver: 'dummy' }),
             xml('nick', { xmlns: 'http://jabber.org/protocol/nick' }, this.displayName),
+            xml('stats-id', { xmlns: 'http://jitsi.org/jitmeet/stats' }, this.uid), // Bazı Jitsi sürümleri bekler
             xml('jitsi_participant_codecList', {}, 'vp8,vp9,h264'),
             xml('audiomuted', { xmlns: 'http://jitsi.org/jitmeet/audio' }, 'false'),
             xml('videomuted', { xmlns: 'http://jitsi.org/jitmeet/video' }, 'false'),
@@ -155,7 +174,10 @@ class JitsiClient {
                             xml('feature', { var: 'urn:xmpp:jingle:apps:grouping:0' }),
                             xml('feature', { var: 'urn:ietf:rfc:5761' }), // rtcp-mux
                             xml('feature', { var: 'http://jitsi.org/protocol/audio-mute' }),
-                            xml('feature', { var: 'http://jitsi.org/protocol/video-mute' })
+                            xml('feature', { var: 'http://jitsi.org/protocol/video-mute' }),
+                            xml('feature', { var: 'http://jitsi.org/protocol/source-name' }), // KRİTİK: Modern Jitsi için şart
+                            xml('feature', { var: 'http://jitsi.org/tcc' }), // Bandwidth yönetimi için
+                            xml('feature', { var: 'urn:ietf:rfc:5888' }) // SDP Grouping (BUNDLE)
                         )
                     );
                     this.xmpp.send(response);
@@ -589,11 +611,18 @@ class JitsiClient {
     }
 
     disconnect() {
+        this.isDisconnecting = true;
+        this.hasMucJoined = false;
         if (this.xmpp) {
             console.log('Jitsi\'den çıkılıyor...');
-            // Jicofo'ya odadan çıktığımızı presence type='unavailable' ile söyleriz
-            this.xmpp.send(xml('presence', { to: this.myJid, type: 'unavailable' }));
-            this.xmpp.stop();
+            try {
+                // Jicofo'ya odadan çıktığımızı presence type='unavailable' ile söyleriz
+                this.xmpp.send(xml('presence', { to: this.myJid, type: 'unavailable' }));
+                this.xmpp.stop();
+            } catch(e) {
+                console.error('Disconnect sırasında hata (normal):', e.message);
+            }
+            this.xmpp = null;
         }
     }
 }
