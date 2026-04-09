@@ -26,8 +26,13 @@ class JitsiClient {
         this.jicofoJid = null;
         this.boundJid = null; // XMPP bind sonucu alınan tam JID
         this.localSSRCs = {}; // { audio: [ssrc1, ...], video: [ssrc1, ...] }
-        this.hasMucJoined = false; // Tek seferlik MUC join kontrolü
         this.isDisconnecting = false; // disconnect() çağrıldı mı kontrolü
+        this.lastJingleOfferNode = null; // Son Jingle offer node'unu sakla (renegotiation için)
+        this.isRenegotiation = false; // Renegotiation durumunu takip et
+        // KRİTİK: Jitsi content name ↔ SDP mid eşleme tablosu
+        // Jitsi 'audio', 'video' kullanır ama native client '0', '1' kullanır
+        this.contentNameToMid = {}; // { 'audio': '0', 'video': '1' }
+        this.midToContentName = {}; // { '0': 'audio', '1': 'video' }
     }
 
     connect() {
@@ -65,13 +70,9 @@ class JitsiClient {
             console.log(`XMPP'ye Bağlanıldı 🟢 Kendim: ${this.boundJid}`);
             this.socket.emit('gateway-status', { status: 'XMPP Connected' });
 
-            // Sadece ilk kez bağlanınca MUC'a katıl (XMPP reconnect'te çift katılımı önler)
-            if (!this.hasMucJoined) {
-                this.hasMucJoined = true;
-                this.joinMuc();
-            } else {
-                console.log('XMPP yeniden bağlantı - MUC join atlanıyor (çift katılımı önler)');
-            }
+            // KRİTİK: Her bağlantıda odaya tekrar katıl. 
+            // Eğer bağlantı kopup (resumption failed) tekrar sağlanırsa bu satır hayati önem taşır.
+            this.joinMuc();
         });
 
         this.xmpp.start().catch(console.error);
@@ -192,11 +193,14 @@ class JitsiClient {
                 console.log('Jicofo (Jitsi) size bir OFFER gönderdi! 📹');
 
                 this.jingleSessionId = jingleNode.attr('sid');
-                const fromJicofoJid = stanza.attr('from'); // Örnek: focus@focus.meet.jit.si..
+                const fromJicofoJid = stanza.attr('from');
                 this.jicofoJid = fromJicofoJid;
 
-                // Jingle'dan WebRTC SDP'sine dönüşüm
+                // Jingle offer node'unu sakla (source-add renegotiation için)
+                this.lastJingleOfferNode = jingleNode;
+                this.isRenegotiation = false;
 
+                // Jingle'dan WebRTC SDP'sine dönüşüm
                 const sdpStringFromJicofo = this.convertJingleOfferToSdp(jingleNode);
 
                 console.log('=== OLUŞTURULAN SDP OFFER ===');
@@ -243,24 +247,49 @@ class JitsiClient {
                 this.xmpp.send(xml('iq', { type: 'result', to: stanza.attr('from'), id: stanza.attr('id') }));
             }
             else if (jingleNode && (jingleNode.attr('action') === 'source-add' || jingleNode.attr('action') === 'source-remove')) {
-                console.log(`Jitsi Sunucusundan '${jingleNode.attr('action')}' aksiyonu alındı! (Yeni kaynak eklendi/çıktı)`);
-                // WebRTC istemcisine update notify
-                const midSourceObj = {};
-                jingleNode.getChildren('content').forEach(content => {
-                    const mid = content.attr('name');
-                    const desc = content.getChild('description');
+                const action = jingleNode.attr('action');
+                console.log(`Jitsi Sunucusundan '${action}' aksiyonu alındı! (Yeni kaynak eklendi/çıktı)`);
+
+                // Gelen source bilgilerini detaylı logla
+                jingleNode.getChildren('content').forEach(c => {
+                    const desc = c.getChild('description');
                     if (desc) {
-                        const ssrcs = desc.getChildren('source').map(s => s.attr('ssrc'));
-                        midSourceObj[mid] = ssrcs;
+                        const sources = desc.getChildren('source');
+                        const groups = desc.getChildren('ssrc-group');
+                        console.log(`  ${action} content='${c.attr('name')}': ${sources.length} source, ${groups.length} ssrc-group`);
+                        sources.forEach(s => {
+                            console.log(`    SSRC: ${s.attr('ssrc')}, name: ${s.attr('name')}`);
+                        });
                     }
                 });
 
-                this.socket.emit('jitsi-source-update', {
-                    action: jingleNode.attr('action'),
-                    sources: midSourceObj
-                });
-
+                // XMPP yanıtını hemen gönder
                 this.xmpp.send(xml('iq', { type: 'result', to: stanza.attr('from'), id: stanza.attr('id') }));
+
+                // KRİTİK: source-add/remove geldiğinde mevcut Jingle offer'ı güncelle ve yeni SDP oluştur
+                if (this.lastJingleOfferNode) {
+                    this.mergeSourceUpdate(jingleNode, action);
+
+                    // Güncellenmiş Jingle offer'dan yeni SDP oluştur
+                    const updatedSdp = this.convertJingleOfferToSdp(this.lastJingleOfferNode);
+                    this.isRenegotiation = true;
+
+                    console.log(`=== ${action.toUpperCase()} SONRASI YENİ SDP OFFER ===`);
+                    console.log(updatedSdp.substring(0, 800));
+                    console.log('=== SDP OFFER SONU ===');
+
+                    // Mobile client'a yeni offer gönder (renegotiation)
+                    this.socket.emit('webrtc-offer', {
+                        from: 'jitsi-server',
+                        offer: {
+                            type: 'offer',
+                            sdp: updatedSdp
+                        },
+                        isRenegotiation: true
+                    });
+                } else {
+                    console.log('⚠️ lastJingleOfferNode bulunamadı, source-add renegotiation yapılamıyor');
+                }
             }
             // Diğer tüm Jingle aksiyonları için (session-info, vb.) hata dönmemesi adına result gönderelim
             else if (jingleNode && jingleNode.attr('action')) {
@@ -290,8 +319,11 @@ class JitsiClient {
             });
 
             if (sdpObj.media) {
-                sdpObj.media.forEach(m => {
-                    const content = xml('content', { name: m.mid, creator: 'initiator', senders: 'both' });
+                sdpObj.media.forEach((m, index) => {
+                    // KRİTİK: Native client mid'i ('0', '1') yerine Jitsi content name'i ('audio', 'video') kullan
+                    const jitsiContentName = this.midToContentName[m.mid] || this.midToContentName[m.type] || m.mid;
+                    console.log(`session-accept content: SDP mid='${m.mid}' → Jitsi name='${jitsiContentName}' (type=${m.type})`);
+                    const content = xml('content', { name: jitsiContentName, creator: 'initiator', senders: 'both' });
 
                     const description = xml('description', { xmlns: 'urn:xmpp:jingle:apps:rtp:1', media: m.type });
                     if (m.rtp) {
@@ -418,7 +450,9 @@ class JitsiClient {
                         const groupNode = xml('group', { xmlns: 'urn:xmpp:jingle:apps:grouping:0', semantics: g.type });
                         if (g.mids) {
                             String(g.mids).split(' ').forEach(mid => {
-                                groupNode.append(xml('content', { name: mid }));
+                                // BUNDLE group'ta da Jitsi content name'lerini kullan
+                                const contentName = this.midToContentName[mid] || mid;
+                                groupNode.append(xml('content', { name: contentName }));
                             });
                         }
                         jingleSessionAccept.append(groupNode);
@@ -467,9 +501,12 @@ class JitsiClient {
                         })
                     );
 
-                    const mid = candidateObj.sdpMid || 'audio';
+                    // KRİTİK: ICE candidate'te de Jitsi content name'ini kullan
+                    const rawMid = candidateObj.sdpMid || 'audio';
+                    const contentName = this.midToContentName[rawMid] || rawMid;
+                    console.log(`ICE candidate mid eşleme: '${rawMid}' → '${contentName}'`);
                     const jingle = xml('jingle', { xmlns: 'urn:xmpp:jingle:1', action: 'transport-info', sid: this.jingleSessionId },
-                        xml('content', { name: mid, creator: 'initiator' }, transport)
+                        xml('content', { name: contentName, creator: 'initiator' }, transport)
                     );
 
                     const iq = xml('iq', { to: this.jicofoJid, type: 'set', id: `ice${uuidv4().substring(0, 8)}` }, jingle);
@@ -493,18 +530,29 @@ class JitsiClient {
                 media: []
             };
 
+            // Content name ↔ media type eşleme tablosunu güncelle
+            let midIndex = 0;
             jingleNode.getChildren('content').forEach(content => {
                 const desc = content.getChild('description');
                 const transport = content.getChild('transport');
 
                 if (!desc || !transport) return;
 
+                const jitsiContentName = content.attr('name'); // 'audio' veya 'video'
+                const nativeMid = String(midIndex);
+                this.contentNameToMid[jitsiContentName] = nativeMid;
+                this.midToContentName[nativeMid] = jitsiContentName;
+                // media type ile de eşle (fallback)
+                this.midToContentName[desc.attr('media')] = jitsiContentName;
+                midIndex++;
+                console.log(`Content name eşleme: '${jitsiContentName}' ↔ mid '${nativeMid}' (${desc.attr('media')})`);
+
                 const media = {
                     type: desc.attr('media'),
                     port: 9,
                     protocol: 'UDP/TLS/RTP/SAVPF',
                     payloads: '',
-                    mid: content.attr('name'),
+                    mid: jitsiContentName, // Jitsi content name'i SDP mid olarak kullan
                     rtcpMux: 'rtcp-mux',
                     rtp: [],
                     fmtp: [],
@@ -537,6 +585,16 @@ class JitsiClient {
                 });
 
                 const payloadTypes = desc.getChildren('payload-type');
+                
+                // KRİTİK: VP8 Codecini en başa çekerek Android'in onu seçmesini sağlıyoruz (VP9 bazen siyah ekran verir)
+                payloadTypes.sort((a, b) => {
+                    const nameA = a.attr('name').toLowerCase();
+                    const nameB = b.attr('name').toLowerCase();
+                    if (nameA === 'vp8') return -1;
+                    if (nameB === 'vp8') return 1;
+                    return 0;
+                });
+
                 media.payloads = payloadTypes.map(p => p.attr('id')).join(' ');
 
                 payloadTypes.forEach(p => {
@@ -577,11 +635,18 @@ class JitsiClient {
                 const ssrcs = desc.getChildren('source');
                 if (ssrcs.length > 0) {
                     media.ssrcs = [];
+                    // Kendi SSRC'lerimizi başlangıç offer'ında da filtrele (Loopback önleme)
+                    const mySSRCs = this.localSSRCs[desc.attr('media')] || [];
+
                     ssrcs.forEach(src => {
-                        const ssrcVal = parseInt(src.attr('ssrc'));
+                        const ssrcVal = src.attr('ssrc');
+                        if (mySSRCs.includes(ssrcVal) || mySSRCs.includes(parseInt(ssrcVal))) {
+                            return;
+                        }
+
                         src.getChildren('parameter').forEach(param => {
                             media.ssrcs.push({
-                                id: ssrcVal,
+                                id: parseInt(ssrcVal),
                                 attribute: param.attr('name'),
                                 value: param.attr('value')
                             });
@@ -593,6 +658,9 @@ class JitsiClient {
                 if (ssrcGroups.length > 0) {
                     media.ssrcGroups = [];
                     ssrcGroups.forEach(sg => {
+                        // FID (RTX) gruplarını Android için şimdilik devre dışı bırakıyoruz (Uyumluluk için)
+                        if (sg.attr('semantics') === 'FID') return;
+
                         media.ssrcGroups.push({
                             semantics: sg.attr('semantics'),
                             ssrcs: sg.getChildren('source').map(s => s.attr('ssrc')).join(' ')
@@ -610,6 +678,154 @@ class JitsiClient {
         }
     }
 
+    // source-add veya source-remove geldiğinde mevcut Jingle offer node'unu güncelle
+    mergeSourceUpdate(sourceJingleNode, action) {
+        const contents = sourceJingleNode.getChildren('content');
+
+        contents.forEach(newContent => {
+            const mid = newContent.attr('name'); // 'audio' veya 'video'
+            const newDesc = newContent.getChild('description');
+            if (!newDesc) return;
+
+            // lastJingleOfferNode'da karşılık gelen content'i bul
+            const existingContent = this.lastJingleOfferNode.getChildren('content')
+                .find(c => c.attr('name') === mid);
+
+            if (!existingContent) {
+                console.log(`⚠️ mergeSourceUpdate: '${mid}' content bulunamadı, atlanıyor`);
+                return;
+            }
+
+            const existingDesc = existingContent.getChild('description');
+            if (!existingDesc) return;
+
+            if (action === 'source-add') {
+                // KRİTİK DÜZELTME: Android Unified Plan'ın kafası karışmaması için eski SSRC leri sil!
+                // Neden? Android UP tek M-Line icinde sadece aktif ilk SSRC yi dinler.
+                const oldSources = existingDesc.getChildren('source');
+                oldSources.forEach(s => existingDesc.remove(s));
+                const oldGroups = existingDesc.getChildren('ssrc-group');
+                oldGroups.forEach(g => existingDesc.remove(g));
+
+                // Kendi SSRC'lerimizi filtreleyelim (loopback/kendini host görme sorunu için)
+                const mySSRCs = this.localSSRCs[existingContent.getChild('description').attr('media')] || [];
+
+                // Yeni source'ları mevcut description'a (temizlenmiş) ekle
+                newDesc.getChildren('source').forEach(newSource => {
+                    const ssrcVal = newSource.attr('ssrc');
+                    if (mySSRCs.includes(ssrcVal) || mySSRCs.includes(parseInt(ssrcVal))) {
+                        console.log(`🚫 Kendi SSRC'miz (${ssrcVal}) uzak kaynak olarak eklenmedi (Filtrelendi)`);
+                        return;
+                    }
+
+                    console.log(`✅ source-add: ${mid} için YENİ SSRC ${ssrcVal} atandı, eskiler silindi`);
+                    existingDesc.append(newSource);
+                });
+
+                // Yeni ssrc-group'ları da ekle
+                newDesc.getChildren('ssrc-group').forEach(newGroup => {
+                    // RTX (FID) gruplarını burada da filtrele
+                    if (newGroup.attr('semantics') === 'FID') {
+                        console.log(`🚫 FID (RTX) grubu Android uyumluluğu için atlandı.`);
+                        return;
+                    }
+                    existingDesc.append(newGroup);
+                });
+            } else if (action === 'source-remove') {
+                // Kaldırılacak SSRC'leri topla
+                const ssrcsToRemove = new Set();
+                newDesc.getChildren('source').forEach(s => {
+                    ssrcsToRemove.add(s.attr('ssrc'));
+                    console.log(`❌ source-remove: ${mid} için SSRC ${s.attr('ssrc')} kaldırılıyor`);
+                });
+
+                // existingDesc'ten ilgili source ve ssrc-group'ları kaldır
+                const existingSources = existingDesc.getChildren('source');
+                existingSources.forEach(src => {
+                    if (ssrcsToRemove.has(src.attr('ssrc'))) {
+                        existingDesc.remove(src);
+                    }
+                });
+
+                const existingGroups = existingDesc.getChildren('ssrc-group');
+                existingGroups.forEach(group => {
+                    const groupSsrcs = group.getChildren('source').map(s => s.attr('ssrc'));
+                    if (groupSsrcs.some(s => ssrcsToRemove.has(s))) {
+                        existingDesc.remove(group);
+                    }
+                });
+            }
+        });
+
+        console.log(`mergeSourceUpdate: ${action} tamamlandı`);
+    }
+
+    // Renegotiation sırasında gelen answer'ı işle
+    // KRİTİK: Native client'ın yeni SDP'sindeki ICE/DTLS bilgilerini Jitsi'ye transport-info olarak gönder
+    // Bu sayede JVB, yeni track'lerin kabul edildiğini bilir ve medya akışını başlatır
+    sendJingleAnswerForRenegotiation(standardSdpString) {
+        console.log('Renegotiation answer alındı, Jitsi\'ye transport-info gönderiliyor...');
+        this.isRenegotiation = false;
+
+        try {
+            const sdpObj = sdpTransform.parse(standardSdpString);
+            console.log(`Renegotiation SDP: ${sdpObj.media ? sdpObj.media.length : 0} media line`);
+
+            // Her media line için native client'ın ICE credentials'ını JVB'ye bildir
+            if (sdpObj.media && this.jicofoJid && this.jingleSessionId) {
+                sdpObj.media.forEach((m, index) => {
+                    const jitsiContentName = this.midToContentName[m.mid] || this.midToContentName[m.type] || m.mid;
+
+                    const ufrag = m.iceUfrag || sdpObj.iceUfrag;
+                    const pwd = m.icePwd || sdpObj.icePwd;
+
+                    if (!ufrag || !pwd) {
+                        console.log(`⚠️ Renegotiation: ${jitsiContentName} için ICE credentials bulunamadı, atlanıyor`);
+                        return;
+                    }
+
+                    const transport = xml('transport', {
+                        xmlns: 'urn:xmpp:jingle:transports:ice-udp:1',
+                        ufrag: ufrag,
+                        pwd: pwd
+                    });
+
+                    // DTLS fingerprint ekle
+                    const fp = m.fingerprint;
+                    const setup = m.setup || 'active';
+                    if (fp) {
+                        transport.append(xml('fingerprint', {
+                            xmlns: 'urn:xmpp:jingle:apps:dtls:0',
+                            hash: fp.type,
+                            setup: setup
+                        }, fp.hash));
+                    }
+
+                    const jingle = xml('jingle', {
+                        xmlns: 'urn:xmpp:jingle:1',
+                        action: 'transport-info',
+                        sid: this.jingleSessionId,
+                        initiator: this.jicofoJid,
+                        responder: this.boundJid || this.myJid
+                    },
+                        xml('content', { name: jitsiContentName, creator: 'initiator' }, transport)
+                    );
+
+                    const iq = xml('iq', {
+                        to: this.jicofoJid,
+                        type: 'set',
+                        id: `renego-ti-${uuidv4().substring(0, 8)}`
+                    }, jingle);
+
+                    this.xmpp.send(iq);
+                    console.log(`✅ Renegotiation transport-info gönderildi: ${jitsiContentName} (ufrag=${ufrag})`);
+                });
+            }
+        } catch (error) {
+            console.error('Renegotiation answer işleme hatası:', error);
+        }
+    }
+
     disconnect() {
         this.isDisconnecting = true;
         this.hasMucJoined = false;
@@ -619,7 +835,7 @@ class JitsiClient {
                 // Jicofo'ya odadan çıktığımızı presence type='unavailable' ile söyleriz
                 this.xmpp.send(xml('presence', { to: this.myJid, type: 'unavailable' }));
                 this.xmpp.stop();
-            } catch(e) {
+            } catch (e) {
                 console.error('Disconnect sırasında hata (normal):', e.message);
             }
             this.xmpp = null;

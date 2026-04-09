@@ -378,16 +378,35 @@ extension WebRTCClient {
     }
     
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
-        print("Did add remote stream")
+        print("Did add remote stream (Plan-B fallback)")
         self.remoteStream = stream
         
         if let track = stream.videoTracks.first {
-            print("Remote video track found")
+            print("Remote video track found (stream callback)")
             track.add(remoteRenderView!)
         }
         
         if let audioTrack = stream.audioTracks.first {
             print("Remote audio track found")
+            audioTrack.source.volume = 10
+        }
+    }
+    
+    // KRİTİK: UNIFIED_PLAN modunda remote track'ler bu callback ile gelir
+    // source-add renegotiation sonrası yeni video track'ler burada yakalanır
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams: [RTCMediaStream]) {
+        let track = rtpReceiver.track
+        print("onTrack (Unified Plan): kind=\(track?.kind ?? "nil"), id=\(track?.trackId ?? "nil"), enabled=\(track?.isEnabled ?? false)")
+        
+        if let videoTrack = track as? RTCVideoTrack {
+            print("✅ Remote VIDEO track bulundu (onTrack), render view'a ekleniyor")
+            DispatchQueue.main.async {
+                videoTrack.add(self.remoteRenderView!)
+            }
+        }
+        
+        if let audioTrack = track as? RTCAudioTrack {
+            print("✅ Remote AUDIO track bulundu (onTrack)")
             audioTrack.source.volume = 10
         }
     }

@@ -61,9 +61,9 @@ class SignalingHandler(
                     }
                 }
 
-                Log.d(TAG, "Misafir onaylandı, WebRTC Offer hazırlanıyor...")
-                val peer = getPeer() ?: onPeerCreated()
-                peer.createOffer()
+                Log.d(TAG, "Misafir onaylandı, Jitsi'den WebRTC Offer bekleniyor...")
+                // peer.createOffer() CALISTIRMIYORUZ, CUNKU JITSI OFFER YOLLAR.
+                getPeer() ?: onPeerCreated()
             }
         } catch (e: Exception) {
             Log.e(TAG, "onRoomJoined işlenirken hata oluştu", e)
@@ -82,6 +82,11 @@ class SignalingHandler(
             if (data.has("from")) {
                 remoteTargetId = data.getString("from")
                 Log.d(TAG, "Offer kimden geldi: $remoteTargetId")
+            }
+
+            val isRenegotiation = data.optBoolean("isRenegotiation", false)
+            if (isRenegotiation) {
+                Log.d(TAG, "🔄 Renegotiation Offer alındı (source-add/remove)")
             }
 
             val offerJson = data.getJSONObject("offer")

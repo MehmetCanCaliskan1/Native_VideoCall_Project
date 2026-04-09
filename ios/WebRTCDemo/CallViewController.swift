@@ -240,11 +240,17 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
         }
         socket.on("webrtc-offer") { [weak self] data, ack in
             guard let payload = data as? [[String: Any]],
-                  let fromId = payload[0]["from"] as? String, // Teklifi gönderen kişinin gerçek ID'si
+                  let fromId = payload[0]["from"] as? String,
                   let offerData = payload[0]["offer"] as? [String: Any],
                   let sdp = offerData["sdp"] as? String else { return }
             
-            print("Offer alındı, gönderen: \(fromId)")
+            let isRenegotiation = payload[0]["isRenegotiation"] as? Bool ?? false
+            
+            if isRenegotiation {
+                print("🔄 Renegotiation Offer alındı (source-add/remove), gönderen: \(fromId)")
+            } else {
+                print("Offer alındı, gönderen: \(fromId)")
+            }
             
             self?.targetSocketId = fromId
             
