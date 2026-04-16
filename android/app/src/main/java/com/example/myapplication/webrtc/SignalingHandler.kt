@@ -16,26 +16,49 @@ class SignalingHandler(
 ) {
 
     companion object {
-        private const val TAG = "SignalingHandler"
+        private const val TAG = "PeerConnectionClient"
     }
     var remoteTargetId: String? = null
 
     fun setupListeners() {
         socket.on(Socket.EVENT_CONNECT, onConnect)
+        
+        // HEARTBEAT: Socket bağlantısının canlı olup olmadığını her 5 saniyede bir logla
+        val timer = java.util.Timer()
+        timer.schedule(object : java.util.TimerTask() {
+            override fun run() {
+                if (socket.connected()) {
+                    Log.i(TAG, "💓 HEARTBEAT: Socket hala BAĞLI (id: ${socket.id()})")
+                } else {
+                    Log.e(TAG, "💔 HEARTBEAT: Socket BAĞLI DEĞİL!")
+                }
+            }
+        }, 5000, 5000)
         socket.on("webrtc-offer", onOffer)
         socket.on("webrtc-answer", onAnswer)
         socket.on("webrtc-ice", onIceCandidate)
         socket.on("room-joined", onRoomJoined)
+        socket.on("send-via-datachannel", onDataChannelRelay)
         socket.on(Socket.EVENT_DISCONNECT, onDisconnect)
     }
 
+    private val onDataChannelRelay = Emitter.Listener { args ->
+        try {
+            val data = args[0] as JSONObject
+            val message = data.getString("message")
+            Log.d(TAG, "📡 Gateway'den 'send-via-datachannel' ALINDI. JVB'ye iletiliyor...")
+            getPeer()?.sendMessage(message)
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ DataChannel relay hatası", e)
+        }
+    }
+
     private val onConnect = Emitter.Listener {
-        Log.d(TAG, "Socket connected")
-        val obj = JSONObject().apply {
+        Log.e(TAG, "🔴🔴 CRITICAL: Socket CONNECTED (SignalingHandler) 🔴🔴")
+        socket.emit("join-room", JSONObject().apply {
             put("roomId", roomId)
             put("username", username)
-        }
-        socket.emit("join-room", obj)
+        })
     }
 
     private val onRoomJoined = Emitter.Listener { args ->
@@ -45,7 +68,7 @@ class SignalingHandler(
             val isHost = data.optBoolean("isHost", false)
             val status = data.optString("status", "")
 
-            Log.d(TAG, "Odaya katılındı! Status: $status, Host mu: $isHost")
+            Log.i(TAG, "🟢 Odaya katılındı! Status: $status, Host mu: $isHost")
 
             listener.onRoleDataReceived(isHost)
 
@@ -61,7 +84,7 @@ class SignalingHandler(
                     }
                 }
 
-                Log.d(TAG, "Misafir onaylandı, Jitsi'den WebRTC Offer bekleniyor...")
+                Log.i(TAG, "📡 Misafir onaylandı, Jicofo'dan WebRTC Offer bekleniyor...")
                 // peer.createOffer() CALISTIRMIYORUZ, CUNKU JITSI OFFER YOLLAR.
                 getPeer() ?: onPeerCreated()
             }
@@ -76,7 +99,7 @@ class SignalingHandler(
 
     // --- OFFER
     private val onOffer = Emitter.Listener { args ->
-        Log.d(TAG, "Webrtc Offer Alındı")
+        Log.i(TAG, "📹 Webrtc Offer ALINDI. SDP parsing başlatılıyor...")
         try {
             val data = args[0] as JSONObject
             if (data.has("from")) {
@@ -95,8 +118,10 @@ class SignalingHandler(
             val peer = getPeer() ?: onPeerCreated()
             val sdp = SessionDescription(SessionDescription.Type.OFFER, sdpString)
 
+            // Asenkron SDP yükleme. Başarılı olursa WebRtcPeer içindeki onSetSuccess
+            // otomatik olarak createAnswer() çağıracaktır.
+            Log.i(TAG, "✅ Remote Description SET ediliyor (Unified Plan)...")
             peer.setRemoteDescription(sdp)
-            peer.createAnswer()
         } catch (e: Exception) {
             Log.e(TAG, "Offer işlenirken hata", e)
         }
@@ -104,7 +129,7 @@ class SignalingHandler(
 
     // ANSWER ALMA
     private val onAnswer = Emitter.Listener { args ->
-        Log.d(TAG, "Webrtc Answer Alındı")
+        Log.i(TAG, "📥 Webrtc Answer ALINDI (Jicofo'dan)")
         try {
             val data = args[0] as JSONObject
             val answerJson = data.getJSONObject("answer")
@@ -150,23 +175,23 @@ class SignalingHandler(
         payload.put("to", remoteTargetId)
         payload.put("offer", offerJson)
 
-        Log.d(TAG, "Offer GÖNDERİLİYOR -> Hedef: $remoteTargetId")
+        Log.i(TAG, "📤 Offer GÖNDERİLİYOR -> Hedef: $remoteTargetId")
         socket.emit("webrtc-offer", payload)
     }
 
-    fun sendAnswer(sdp: SessionDescription) {
-        if (remoteTargetId == null) return
-
-        val payload = JSONObject()
+    fun sendAnswer(remoteTargetId: String, sdp: SessionDescription) {
+        System.out.println("🔴🔴 System.out: Answer GÖNDERİLİYOR -> $remoteTargetId")
+        Log.e(TAG, "🔴 FULL SDP ANSWER: \n${sdp.description}")
         val answerJson = JSONObject()
 
         answerJson.put("type", "answer")
         answerJson.put("sdp", sdp.description)
 
+        val payload = JSONObject()
         payload.put("to", remoteTargetId)
         payload.put("answer", answerJson)
 
-        Log.d(TAG, "Answer GÖNDERİLİYOR -> Hedef: $remoteTargetId")
+        Log.i(TAG, "📤 Answer GÖNDERİLİYOR -> Hedef: $remoteTargetId")
         socket.emit("webrtc-answer", payload)
     }
 
@@ -183,6 +208,11 @@ class SignalingHandler(
         payload.put("candidate", candidateJson)
 
         socket.emit("webrtc-ice", payload)
+    }
+
+    fun notifyDataChannelOpen() {
+        Log.d(TAG, "📡 Gateway'e DataChannel açıldı bilgisi gönderiliyor...")
+        socket.emit("datachannel-open", JSONObject())
     }
 
     fun disconnect() {

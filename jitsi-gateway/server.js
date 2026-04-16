@@ -165,6 +165,27 @@ io.on('connection', (socket) => {
         handleDisconnect(socket);
     });
 
+    // Mobil client DataChannel açıldığında — JVB'ye ReceiverVideoConstraints gönder
+    socket.on('datachannel-open', (data) => {
+        console.log(`📡 [DataChannel] Mobil client DataChannel AÇTI.`);
+        if (socket.jitsiSession) {
+            socket.jitsiSession.onMobileDataChannelOpen();
+        }
+    });
+
+    // Mobil client'tan gelen DataChannel mesajlarını JVB'ye ilet
+    socket.on('datachannel-message', (data) => {
+        const msg = data.message || data;
+        console.log(`📡 [DataChannel] Mobil'den mesaj alındı, JVB'ye iletiliyor: ${typeof msg === 'string' ? msg.substring(0, 100) : JSON.stringify(msg).substring(0, 100)}`);
+        if (socket.jitsiSession) {
+            socket.jitsiSession.sendToJvb(msg);
+        }
+    });
+
+    // JVB'den gelen DataChannel mesajlarını mobil'e ilet 
+    // (Bu event JitsiClient.js tarafından emit edilir)
+    // socket.on ile değil, JitsiClient içinden socket.emit ile gönderilir
+
     socket.on('disconnect', () => {
         console.log(`Mobile Client bağlantısı koptu: ${socket.id}`);
         if (socket.jitsiSession) {

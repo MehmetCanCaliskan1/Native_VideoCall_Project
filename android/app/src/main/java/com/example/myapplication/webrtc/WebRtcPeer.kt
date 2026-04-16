@@ -15,9 +15,10 @@ class WebRtcPeer(
 
     val peerConnection: PeerConnection
     private val pendingIceCandidates = mutableListOf<IceCandidate>()
+    private var dataChannel: DataChannel? = null
 
     companion object {
-        private const val TAG = "WebRtcPeer"
+        private const val TAG = "PeerConnectionClient"
     }
 
     init {
@@ -28,7 +29,7 @@ class WebRtcPeer(
                     .createIceServer()
             )
 
-           if (BuildConfig.TURN_URI.isNotEmpty()) {
+            if (BuildConfig.TURN_URI.isNotEmpty()) {
                iceServers.add(
                     PeerConnection.IceServer.builder(BuildConfig.TURN_URI)
                         .setUsername(BuildConfig.TURN_USERNAME)
@@ -36,13 +37,17 @@ class WebRtcPeer(
                         .createIceServer()
                 )
            }
-
-            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            sdpSemantics = PeerConnection.SdpSemantics.PLAN_B
             iceCandidatePoolSize = 2
         }
 
         peerConnection = factory.createPeerConnection(rtcConfig, this)
             ?: throw IllegalStateException("PeerConnection creation failed")
+
+        // NOT: DataChannel'ı negotiated=false bırakıyoruz.
+        // JVB, SDP'deki m=application satırını görünce DataChannel'ı kendisi açacak
+        // ve onDataChannel() callback'i tetiklenecek. Orada ReceiverVideoConstraints göndereceğiz.
+        // negotiated=true, id=0 yaklaşımı JVB'nin beklediği id ile eşleşmiyordu.
 
         localStream.audioTracks.firstOrNull()
             ?.let { peerConnection.addTrack(it, listOf("ARDAMS")) }
@@ -50,7 +55,36 @@ class WebRtcPeer(
         localStream.videoTracks.firstOrNull()
             ?.let { peerConnection.addTrack(it, listOf("ARDAMS")) }
 
+        // KRİTİK: DataChannel'ı JVB'nin açmasını beklemek yerine kendimiz açıyoruz.
+        // Label: "bridge-channel" (Jitsi standardı)
+        val dcInit = DataChannel.Init()
+        this.dataChannel = peerConnection.createDataChannel("bridge-channel", dcInit)
+        setupDataChannel(this.dataChannel!!)
+        Log.d(TAG, "Proaktif bridge-channel oluşturuldu.")
+
         listener.onStatusChanged("CONNECTING")
+    }
+
+    private fun setupDataChannel(dc: DataChannel) {
+        dc.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) {}
+            override fun onStateChange() {
+                Log.d(TAG, "DataChannel [${dc.label()}] state: ${dc.state()}")
+                if (dc.state() == DataChannel.State.OPEN) {
+                    onBridgeChannelOpen()
+                }
+            }
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                Log.d(TAG, "DataChannel [${dc.label()}] message received (size: ${buffer.data.remaining()})")
+            }
+        })
+    }
+
+    private fun onBridgeChannelOpen() {
+        // Sadece gateway'e kanalın açıldığını haber veriyoruz. 
+        // Gateway zaten doğru ReceiverVideoConstraints'leri yollayacak.
+        Log.i(TAG, "📡 bridge-channel AÇILDI. JVB'ye sinyal bekleniyor...")
+        signalingHandler.notifyDataChannelOpen()
     }
 
 
@@ -87,14 +121,23 @@ class WebRtcPeer(
 
     fun getSenders(): List<RtpSender> = peerConnection.senders
 
+    private var isDisposed = false
+
     fun dispose() {
+        if (isDisposed) return
+        isDisposed = true
+        
         // Önce close sonra dispose
         try {
+            dataChannel?.dispose()
             peerConnection.close()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to close peer connection", e)
         }
-        peerConnection.dispose()
+        
+        try {
+            peerConnection.dispose()
+        } catch (e: Exception) {}
     }
 
     override fun onCreateSuccess(sdp: SessionDescription) {
@@ -105,14 +148,31 @@ class WebRtcPeer(
                 signalingHandler.sendOffer(sdp)
 
             SessionDescription.Type.ANSWER ->
-                signalingHandler.sendAnswer(sdp)
+                signalingHandler.sendAnswer(signalingHandler.remoteTargetId ?: "jitsi-server", sdp)
 
             else -> Unit
         }
     }
 
     override fun onSetSuccess() {
-        if (peerConnection.remoteDescription != null && pendingIceCandidates.isNotEmpty()) {
+        Log.d(TAG, "SDP set success!")
+        val remoteDesc = peerConnection.remoteDescription
+        
+        // Eğer yeni set edilen SDP bir OFFER ise, artık Answer üretebiliriz (Async çözüm)
+        if (remoteDesc != null && remoteDesc.type == SessionDescription.Type.OFFER) {
+            Log.d(TAG, "Remote OFFER başarıyla set edildi, Answer oluşturuluyor...")
+            // Local açıklama set edildikten SONRA bu tetiklenmemesi için 
+            // sadece localDescription null ise veya baştan oluşturuluyorsa çağrılır ama
+            // WebRTC'de createAnswer onSetSuccess içinde çağrılmalıdır.
+            if (peerConnection.localDescription == null) {
+                createAnswer()
+            } else if (peerConnection.signalingState() == PeerConnection.SignalingState.HAVE_REMOTE_OFFER) {
+                // Renegotiation (source-add) drumu
+                createAnswer()
+            }
+        }
+
+        if (remoteDesc != null && pendingIceCandidates.isNotEmpty()) {
             pendingIceCandidates.forEach { peerConnection.addIceCandidate(it) }
             pendingIceCandidates.clear()
         }
@@ -167,7 +227,13 @@ class WebRtcPeer(
 
     // PLAN-B geriye dönük uyumluluk (bazı durumlarda hala çağrılabilir)
     override fun onAddStream(stream: MediaStream) {
-        Log.d(TAG, "onAddStream (PLAN-B) çağrıldı, track sayısı: video=${stream.videoTracks.size}")
+        val vCount = stream.videoTracks.size
+        val aCount = stream.audioTracks.size
+        Log.i(TAG, "📹 [onAddStream] REMOTE STREAM ALINDI! Video=$vCount, Audio=$aCount")
+        
+        if (vCount > 0) {
+            Log.i(TAG, "✅ [onAddStream] İlk video track ID: ${stream.videoTracks[0].id()}")
+        }
         listener.onAddRemoteStream(stream)
     }
 
@@ -177,19 +243,56 @@ class WebRtcPeer(
 
     // KRİTİK: UNIFIED_PLAN modunda remote track'ler onTrack ile gelir, onAddStream ÇAĞRILMAZ!
     override fun onTrack(transceiver: RtpTransceiver) {
-        val track = transceiver.receiver?.track() ?: return
-        Log.d(TAG, "onTrack: kind=${track.kind()}, id=${track.id()}, enabled=${track.enabled()}")
+        try {
+            val track = transceiver.receiver?.track() ?: return
+            val mid = transceiver.mid ?: "unknown"
+            Log.i(TAG, "📹 [onTrack] ALINDI: kind=${track.kind()}, id=${track.id()}, mid=$mid")
 
-        if (track.kind() == MediaStreamTrack.VIDEO_TRACK_KIND) {
-            val videoTrack = track as VideoTrack
-            Log.d(TAG, "onTrack: Remote VIDEO track bulundu, listener'a iletiliyor")
-            // MediaStream constructor Long bekler, direkt VideoTrack iletiyoruz
-            listener.onAddRemoteVideoTrack(videoTrack)
+            if (track.kind() == MediaStreamTrack.VIDEO_TRACK_KIND) {
+                val videoTrack = track as VideoTrack
+                Log.i(TAG, "✅ [onTrack] Remote VIDEO track bulundu, UI'ya iletiliyor...")
+                // Unified Plan'de bazen UI'ın yenilenmesi için ana thread'de çağrılması gerekebilir
+                listener.onAddRemoteVideoTrack(videoTrack)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ onTrack işleme hatası", e)
+        }
+    }
+
+    fun sendMessage(message: String) {
+        val dc = dataChannel
+        if (dc != null && dc.state() == DataChannel.State.OPEN) {
+            try {
+                val buffer = DataChannel.Buffer(java.nio.ByteBuffer.wrap(message.toByteArray()), false)
+                val success = dc.send(buffer)
+                if (success) {
+                    Log.d(TAG, "SUCCESS: DataChannel üzerinden mesaj JVB'ye iletildi: $message")
+                } else {
+                    Log.e(TAG, "FAILURE: DataChannel.send(buffer) false döndü!")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "DataChannel gönderme istisnası", e)
+            }
+        } else {
+            Log.w(TAG, "DataChannel KAPALI veya NULL! Mesaj gönderilemedi. Durum: ${dc?.state()}")
         }
     }
 
     override fun onIceConnectionReceivingChange(receiving: Boolean) {}
     override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {}
     override fun onRenegotiationNeeded() {}
-    override fun onDataChannel(dataChannel: DataChannel) {}
+    override fun onDataChannel(dataChannel: DataChannel) {
+        val label = dataChannel.label()
+        Log.d(TAG, "JVB tarafından DataChannel açıldı: $label")
+        
+        // Eğer biz zaten açtıysak ve bu yeni bir kanalsa, eskisi kalsın veya güncelleyelim
+        if (this.dataChannel == null || label == "bridge-channel") {
+            this.dataChannel = dataChannel
+            setupDataChannel(dataChannel)
+            
+            if (dataChannel.state() == DataChannel.State.OPEN) {
+                onBridgeChannelOpen()
+            }
+        }
+    }
 }

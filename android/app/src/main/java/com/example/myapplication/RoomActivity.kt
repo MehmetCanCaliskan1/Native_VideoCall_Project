@@ -31,7 +31,7 @@ import org.webrtc.SurfaceViewRenderer
 import androidx.core.graphics.toColorInt
 import java.lang.ref.WeakReference
 import androidx.appcompat.app.AlertDialog
-class RoomActivity : AppCompatActivity(), RtcListener {
+abstract class RoomActivity : AppCompatActivity(), RtcListener {
     private var isCurrentUserHost = false
     private var isFlashOn = false
     companion object {
