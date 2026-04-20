@@ -31,12 +31,11 @@ import org.webrtc.SurfaceViewRenderer
 import androidx.core.graphics.toColorInt
 import java.lang.ref.WeakReference
 import androidx.appcompat.app.AlertDialog
-abstract class RoomActivity : AppCompatActivity(), RtcListener {
-    private var isCurrentUserHost = false
+class RoomActivity : AppCompatActivity(), RtcListener {
     private var isFlashOn = false
     companion object {
         private val TAG = RoomActivity::class.java.canonicalName
-        private val RequiredPermissions = arrayOf(
+        val RequiredPermissions = arrayOf(
             Manifest.permission.CAMERA,
             Manifest.permission.RECORD_AUDIO
         )
@@ -50,7 +49,6 @@ abstract class RoomActivity : AppCompatActivity(), RtcListener {
     }
     private lateinit var waitingOverlay: View
     private lateinit var mSocketAddress: String
-    private lateinit var roleBadge: TextView
     private lateinit var roomId: String
     private lateinit var username: String
     private val permissionChecker = PermissionChecker()
@@ -75,8 +73,6 @@ abstract class RoomActivity : AppCompatActivity(), RtcListener {
         setContentView(R.layout.activity_call)
         waitingOverlay = findViewById(R.id.waiting_overlay)
         waitingOverlay.visibility = View.VISIBLE
-        roleBadge = findViewById(R.id.local_role_badge)
-        roleBadge.bringToFront()
         // Use modern alternatives for deprecated flags
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
@@ -215,10 +211,8 @@ abstract class RoomActivity : AppCompatActivity(), RtcListener {
             flipAnimator.duration = 600
             flipAnimator.start()
 
-            // Yazının ters dönmesini engellemek için yazıyı da aynı anda döndürme kısmı
-            val badgeFlipAnimator = ObjectAnimator.ofFloat(roleBadge, "rotationY", currentRotation, targetRotation)
-            badgeFlipAnimator.duration = 600
-            badgeFlipAnimator.start()
+            // Yazının ters dönmesini engellemek için (varsa)
+            // roleBadge artik yok
 
             if (isFlashOn) {
                 isFlashOn = false
@@ -460,6 +454,7 @@ abstract class RoomActivity : AppCompatActivity(), RtcListener {
             if (newStatus == "CONNECTED") {
                 roomIdText.text = "Room: $roomId (Bağlandı)"
                 roomIdText.setTextColor(Color.GREEN)
+                waitingOverlay.visibility = View.GONE
             } else if (newStatus == "CONNECTING") {
                 roomIdText.text = "Room: $roomId (Bağlanıyor...)"
                 roomIdText.setTextColor(Color.YELLOW)
@@ -475,9 +470,7 @@ abstract class RoomActivity : AppCompatActivity(), RtcListener {
         Log.d(TAG, "onAddLocalStream")
 
         runOnUiThread {
-            if (roleBadge.text == "Loading") {
-                roleBadge.visibility = View.GONE
-            }
+            // roleBadge artik yok
         }
 
         val videoTrack = localStream.videoTracks[0]
@@ -498,19 +491,23 @@ abstract class RoomActivity : AppCompatActivity(), RtcListener {
 
         runOnUiThread {
             // Remote view'i tekrar görünür yap
+            Log.d(TAG, "📹 [onAddRemoteStream] Remote Medya Algılandı, HUD gizleniyor...")
             waitingOverlay.visibility = View.GONE
             remoteView.visibility = View.VISIBLE
         }
 
         if (remoteStream.videoTracks.isNotEmpty()) {
             val remoteVideoTrack = remoteStream.videoTracks[0]
+            Log.i(TAG, "📹 [onAddRemoteStream] Video Track eklendi: ID=${remoteVideoTrack.id()}")
             remoteVideoTrack.addSink(remoteView)
+        } else {
+            Log.w(TAG, "⚠️ [onAddRemoteStream] Remote stream alındı ama video track YOK!")
         }
     }
 
     // UNIFIED_PLAN modunda onTrack ile gelen VideoTrack buraya gelir
     override fun onAddRemoteVideoTrack(videoTrack: org.webrtc.VideoTrack) {
-        Log.d(TAG, "onAddRemoteVideoTrack — UNIFIED_PLAN remote video alındı")
+        Log.d(TAG, "📹 [onAddRemoteVideoTrack] UNIFIED_PLAN remote video alındı (ID=${videoTrack.id()})")
         runOnUiThread {
             waitingOverlay.visibility = View.GONE
             remoteView.visibility = View.VISIBLE
@@ -525,65 +522,22 @@ abstract class RoomActivity : AppCompatActivity(), RtcListener {
             remoteView.clearImage()
             remoteView.visibility = View.GONE
 
-            // 2. HOST / GUEST AYRIMI
-            if (isCurrentUserHost) {
-                // --- HOST MANTIĞI (Odada Kalır) ---
-
-                Toast.makeText(this, "Misafir odadan ayrıldı. Yeni bağlantı bekleniyor...", Toast.LENGTH_LONG).show()
-                // Durum yazısı
-                val roomIdText = findViewById<TextView>(R.id.room_id)
-                roomIdText.text = "Room: $roomId"
-                roomIdText.setTextColor(Color.WHITE)
-
-            } else {
-                // GUEST MANTIĞI Odadan Atılır/Çıkar
-
-                AlertDialog.Builder(this)
-                    .setTitle("Görüşme Sonlandı")
-                    .setMessage("Host odadan ayrıldığı için görüşme sonlandırıldı.")
-                    .setPositiveButton("Tamam") { _, _ ->
-                        peerConnectionClient?.onDestroy()
-                        val intent = Intent(this, HomeActivity::class.java)
-                        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
-                        startActivity(intent)
-                        finish()
-                    }
-                    .setCancelable(false)
-                    .show()
-            }
+            // 2. BAGLANTI SONLANDI
+            Toast.makeText(this, "Görüşme sonlandırıldı.", Toast.LENGTH_LONG).show()
+            
+            // Opsiyonel: Otomatik çıkış yapabiliriz veya odada bırakabiliriz
+            // Jitsi'de odayı tamamen kapatma yetkisi genellikle moderatördedir.
+            // Burada basitçe bilgi verip odada bırakıyoruz.
         }
     }
+
     override fun onPeersConnectionStatusChange(success: Boolean) {
         Log.d(TAG, "onPeersConnectionStatusChange: Success=$success")
 
     }
 
 
-    override fun onJoinRequest(participantId: String, participantName: String?) {
-        runOnUiThread {
-            val nameToShow = participantName ?: "Gizli Misafir"
-
-            if (isFinishing) return@runOnUiThread
-
-            AlertDialog.Builder(this)
-                .setTitle("Odaya Giriş İsteği")
-                .setMessage("$nameToShow katılmak istiyor. Onaylıyor musunuz?")
-                .setCancelable(false)
-                .setPositiveButton("Kabul Et") { dialog, _ ->
-                    peerConnectionClient?.sendJoinDecision(participantId, nameToShow, true)
-                    onStatusChanged("CONNECTING")
-
-                    dialog.dismiss()
-                }
-                .setNegativeButton("Reddet") { dialog, _ ->
-                    peerConnectionClient?.sendJoinDecision(participantId, requesterName =participantId,approved = false)
-                    Toast.makeText(this, "$nameToShow reddedildi", Toast.LENGTH_SHORT).show()
-                    dialog.dismiss()
-                }
-                .setIcon(android.R.drawable.ic_dialog_info)
-                .show()
-        }
-    }
+    // onJoinRequest artik RtcListener'da yok
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<String>,
@@ -594,30 +548,7 @@ abstract class RoomActivity : AppCompatActivity(), RtcListener {
     }
 
 
-    override fun onJoinRejected(reason: String) {
-        runOnUiThread {
-            Toast.makeText(this, "Odaya giriş talebiniz reddedildi.", Toast.LENGTH_LONG).show()
-
-            val intent = Intent(this, HomeActivity::class.java)
-            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-
-            finish()
-        }
-    }
-    override fun onRoleDataReceived(isHost: Boolean) {
-        this.isCurrentUserHost = isHost
-        runOnUiThread {
-            roleBadge.visibility = View.VISIBLE
-            roleBadge.text = if (isHost) "HOST" else "GUEST"
-            roleBadge.setBackgroundColor(
-                if (isHost) Color.parseColor("#FF9800") else Color.parseColor("#2196F3")
-            )
-            // Eğer misafir ise onay beklediği için overlay'i aç
-            if (isHost) {
-                waitingOverlay.visibility = View.GONE
-            }
-        }
-    }
+    // onJoinRejected artik RtcListener'da yok
+    // onRoleDataReceived artik RtcListener'da yok
 
 }

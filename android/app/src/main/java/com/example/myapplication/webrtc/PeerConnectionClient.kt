@@ -22,17 +22,7 @@ class PeerConnectionClient(
     host: String,
     private val rootEglBase: EglBase
 ) {
-    fun sendJoinDecision(requesterId: String, requesterName: String, approved: Boolean) {
-        val decisionData = JSONObject()
 
-        decisionData.put("decision", if (approved) "approve" else "reject")
-
-        decisionData.put("requesterId", requesterId)
-
-        decisionData.put("requesterName", requesterName)
-
-        socket.emit("handle-join-request", decisionData)
-    }
     fun toggleFlash(isEnable: Boolean): Boolean {
         Log.d(TAG, "toggleFlash triggered. Requested: $isEnable")
 
@@ -234,34 +224,7 @@ class PeerConnectionClient(
             Log.e(TAG, "Socket: CONNECTION ERROR: ${args[0]}")
         }
 
-        // 2. join-request dinleyicisi
-        socket.on("join-request") { args ->
-            Log.d(TAG, "EVENT: join-request received. Data: ${args.getOrNull(0)}")
 
-            if (args.isNotEmpty()) {
-                try {
-                    val data = args[0] as JSONObject
-                    val requesterId = data.optString("socketId", data.optString("id"))
-
-                    val requesterName = data.optString("username", data.optString("name", "Misafir"))
-
-                    Log.d(TAG, "Parsing Success -> ID: $requesterId, Name: $requesterName")
-
-                    rtcListener.onJoinRequest(requesterId, requesterName)
-
-                } catch (e: Exception) {
-                    Log.e(TAG, "JSON Parsing Error in join-request", e)
-                }
-            } else {
-                Log.e(TAG, "join-request received but args is empty!")
-            }
-        }
-
-        socket.on("join-rejected") {
-            Log.d(TAG, "Giriş isteği host tarafından reddedildi.")
-            // Activity'e haber ver
-            rtcListener.onJoinRejected("Host isteğinizi reddetti.")
-        }
         socket.on("user-disconnected") {
             // sunucudan sinyal gelir gelmez çalışır
             rtcListener.onRemoveRemoteStream()

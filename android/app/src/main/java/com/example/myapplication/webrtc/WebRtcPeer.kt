@@ -80,12 +80,7 @@ class WebRtcPeer(
         })
     }
 
-    private fun onBridgeChannelOpen() {
-        // Sadece gateway'e kanalın açıldığını haber veriyoruz. 
-        // Gateway zaten doğru ReceiverVideoConstraints'leri yollayacak.
-        Log.i(TAG, "📡 bridge-channel AÇILDI. JVB'ye sinyal bekleniyor...")
-        signalingHandler.notifyDataChannelOpen()
-    }
+
 
 
 
@@ -259,22 +254,52 @@ class WebRtcPeer(
         }
     }
 
+    private val dcMessageQueue = mutableListOf<String>()
+
+    private fun onBridgeChannelOpen() {
+        Log.i(TAG, "📡 bridge-channel AÇILDI. Bekleyen mesajlar varsa gönderiliyor...")
+        signalingHandler.notifyDataChannelOpen()
+
+        // Bekleyen mesajları gönder
+        synchronized(dcMessageQueue) {
+            val iterator = dcMessageQueue.iterator()
+            while (iterator.hasNext()) {
+                val msg = iterator.next()
+                if (actuallySendMessage(msg)) {
+                    iterator.remove()
+                }
+            }
+        }
+    }
+
     fun sendMessage(message: String) {
         val dc = dataChannel
         if (dc != null && dc.state() == DataChannel.State.OPEN) {
-            try {
-                val buffer = DataChannel.Buffer(java.nio.ByteBuffer.wrap(message.toByteArray()), false)
-                val success = dc.send(buffer)
-                if (success) {
-                    Log.d(TAG, "SUCCESS: DataChannel üzerinden mesaj JVB'ye iletildi: $message")
-                } else {
-                    Log.e(TAG, "FAILURE: DataChannel.send(buffer) false döndü!")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "DataChannel gönderme istisnası", e)
-            }
+            actuallySendMessage(message)
         } else {
-            Log.w(TAG, "DataChannel KAPALI veya NULL! Mesaj gönderilemedi. Durum: ${dc?.state()}")
+            Log.w(TAG, "DataChannel HENÜZ AÇIK DEĞİL (Durum: ${dc?.state()}). Mesaj kuyruğa alındı.")
+            synchronized(dcMessageQueue) {
+                dcMessageQueue.add(message)
+            }
+        }
+    }
+
+    private fun actuallySendMessage(message: String): Boolean {
+        val dc = dataChannel
+        if (dc == null || dc.state() != DataChannel.State.OPEN) return false
+        
+        return try {
+            val buffer = DataChannel.Buffer(java.nio.ByteBuffer.wrap(message.toByteArray()), false)
+            val success = dc.send(buffer)
+            if (success) {
+                Log.d(TAG, "SUCCESS: DataChannel üzerinden mesaj JVB'ye iletildi: ${message.take(100)}...")
+            } else {
+                Log.e(TAG, "FAILURE: DataChannel.send(buffer) false döndü!")
+            }
+            success
+        } catch (e: Exception) {
+            Log.e(TAG, "DataChannel gönderme istisnası", e)
+            false
         }
     }
 

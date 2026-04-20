@@ -20,20 +20,34 @@ class SignalingHandler(
     }
     var remoteTargetId: String? = null
 
+    private var heartbeatTimer: java.util.Timer? = null
+
     fun setupListeners() {
+        // Mükerrerliği önle: Önce eski dinleyicileri temizle
+        socket.off(Socket.EVENT_CONNECT)
+        socket.off("webrtc-offer")
+        socket.off("webrtc-answer")
+        socket.off("webrtc-ice")
+        socket.off("room-joined")
+        socket.off("send-via-datachannel")
+        socket.off(Socket.EVENT_DISCONNECT)
+
         socket.on(Socket.EVENT_CONNECT, onConnect)
         
         // HEARTBEAT: Socket bağlantısının canlı olup olmadığını her 5 saniyede bir logla
-        val timer = java.util.Timer()
-        timer.schedule(object : java.util.TimerTask() {
-            override fun run() {
-                if (socket.connected()) {
-                    Log.i(TAG, "💓 HEARTBEAT: Socket hala BAĞLI (id: ${socket.id()})")
-                } else {
-                    Log.e(TAG, "💔 HEARTBEAT: Socket BAĞLI DEĞİL!")
+        heartbeatTimer?.cancel()
+        heartbeatTimer = java.util.Timer().apply {
+            schedule(object : java.util.TimerTask() {
+                override fun run() {
+                    if (socket.connected()) {
+                        Log.i(TAG, "💓 HEARTBEAT: Socket hala BAĞLI (id: ${socket.id()})")
+                    } else {
+                        Log.e(TAG, "💔 HEARTBEAT: Socket BAĞLI DEĞİL!")
+                    }
                 }
-            }
-        }, 5000, 5000)
+            }, 5000, 5000)
+        }
+        
         socket.on("webrtc-offer", onOffer)
         socket.on("webrtc-answer", onAnswer)
         socket.on("webrtc-ice", onIceCandidate)
@@ -64,28 +78,12 @@ class SignalingHandler(
     private val onRoomJoined = Emitter.Listener { args ->
         try {
             val data = args[0] as JSONObject
-
-            val isHost = data.optBoolean("isHost", false)
             val status = data.optString("status", "")
 
-            Log.i(TAG, "🟢 Odaya katılındı! Status: $status, Host mu: $isHost")
+            Log.i(TAG, "🟢 Odaya katılındı! Status: $status")
 
-            listener.onRoleDataReceived(isHost)
-
-            if (status == "approved" && !isHost) {
-                val users = data.optJSONArray("users")
-                if (users != null) {
-                    for (i in 0 until users.length()) {
-                        val user = users.getJSONObject(i)
-                        if (user.optBoolean("isHost")) {
-                            remoteTargetId = user.getString("socketId")
-                            break
-                        }
-                    }
-                }
-
-                Log.i(TAG, "📡 Misafir onaylandı, Jicofo'dan WebRTC Offer bekleniyor...")
-                // peer.createOffer() CALISTIRMIYORUZ, CUNKU JITSI OFFER YOLLAR.
+            if (status == "approved") {
+                Log.i(TAG, "📡 Odaya giriş onaylandı, Jicofo'dan WebRTC Offer bekleniyor...")
                 getPeer() ?: onPeerCreated()
             }
         } catch (e: Exception) {
@@ -216,6 +214,17 @@ class SignalingHandler(
     }
 
     fun disconnect() {
+        heartbeatTimer?.cancel()
+        heartbeatTimer = null
+        
+        socket.off(Socket.EVENT_CONNECT)
+        socket.off("webrtc-offer")
+        socket.off("webrtc-answer")
+        socket.off("webrtc-ice")
+        socket.off("room-joined")
+        socket.off("send-via-datachannel")
+        socket.off(Socket.EVENT_DISCONNECT)
+
         socket.disconnect()
     }
 }
