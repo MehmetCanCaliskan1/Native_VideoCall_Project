@@ -242,10 +242,12 @@ class JitsiClient {
                     return; // P2P teklifini yoksay
                 }
 
-                console.log('Jicofo (Jitsi) size bir OFFER gönderdi! 📹');
+                console.log(`Jicofo (Jitsi) size bir OFFER gönderdi! 📹 SID: ${jingleNode.attr('sid')}`);
 
                 this.jingleSessionId = jingleNode.attr('sid');
                 this.jicofoJid = fromJicofoJid;
+                this.answerSent = false;
+                this.iceQueue = [];
 
                 // Jingle offer node'unu sakla (source-add renegotiation için)
                 this.lastJingleOfferNode = jingleNode;
@@ -257,9 +259,11 @@ class JitsiClient {
                     if (desc) {
                         desc.getChildren('source').forEach(s => {
                             const sourceName = s.attr('name');
-                            if (sourceName) {
+                            if (sourceName && !sourceName.startsWith('jvb-')) {
                                 this.remoteSources.add(sourceName);
                                 console.log(`🎯 Initial Remote Source eklendi: ${sourceName}`);
+                            } else if (sourceName) {
+                                console.log(`⏭️ JVB dahili kaynağı atlanıyor: ${sourceName}`);
                             }
                         });
                     }
@@ -370,12 +374,15 @@ class JitsiClient {
                         sources.forEach(s => {
                             const sourceName = s.attr('name');
                             if (sourceName) {
-                                if (action === 'source-add') {
+                                if (action === 'source-add' && !sourceName.startsWith('jvb-')) {
                                     this.remoteSources.add(sourceName);
+                                    console.log(`    Source: ${sourceName} (Eklendi)`);
+                                } else if (action === 'source-add') {
+                                    console.log(`    Source: ${sourceName} (JVB Kaynağı, Atlanıyor)`);
                                 } else if (action === 'source-remove') {
                                     this.remoteSources.delete(sourceName);
+                                    console.log(`    Source: ${sourceName} (Silindi)`);
                                 }
-                                console.log(`    Source: ${sourceName} (${action === 'source-add' ? 'Eklendi' : 'Silindi'})`);
                             }
                         });
                     }
@@ -419,7 +426,7 @@ class JitsiClient {
 
     // Mobil Client'tan (Android/iOS) gelen "Answer"ı Jingle (XMPP) formatına çevirip Server'a yolla
     sendJingleAnswer(standardSdpString) {
-        console.log('Mobil uygulamanızdan SDP Answer geldi, Jitsi\'ye XMPP formatında yollanıyor...');
+        console.log(`📤 Mobil uygulamadan Answer geldi. Session-Accept gönderiliyor... SID: ${this.jingleSessionId}`);
         try {
             const sdpObj = sdpTransform.parse(standardSdpString);
 
@@ -1200,19 +1207,19 @@ class JitsiClient {
             console.log('⚠️ Henüz remote kaynak (source) yok! Video gelmez.');
         }
 
+        // JVB kendi sahte kaynaklarını gönderir ('jvb-a0', 'jvb-v0'), bunları kısıtlamalara dahil etmemeliyiz.
+        const realUsers = selected.filter(src => !src.startsWith('jvb-'));
+
         // Modern Jitsi formatı: Source Name'leri kullanır
         const sources = {};
-        selected.forEach(src => {
+        realUsers.forEach(src => {
             sources[src] = { maxHeight: 720 };
         });
-
-        // JVB kendi sahte kaynaklarını gönderir ('jvb-a0', 'jvb-v0'), bunları onStage yapmamalıyız.
-        const realUsers = selected.filter(src => !src.startsWith('jvb-'));
 
         const msg = JSON.stringify({
             colibriClass: 'ReceiverVideoConstraints',
             lastN: 20,
-            selectedSources: selected,
+            selectedSources: realUsers,
             onStageSources: realUsers.length > 0 ? [realUsers[0]] : [],
             defaultConstraints: { maxHeight: 720 }, // Varsayılan kalite
             sources: sources

@@ -29,108 +29,34 @@ io.on('connection', (socket) => {
         const username = data.username || data.displayName || 'Guest';
         const jitsiDomain = data.jitsiDomain || 'meet.jit.si';
 
-        console.log(`${socket.id} (${username}), ${roomId} odasına katılmak istiyor.`);
+        console.log(`${socket.id} (${username}), ${roomId} odasına katılıyor...`);
 
-        // 1. Oda hiç yoksa oluştur, bu kullanıcı HOST olsun
-        if (!rooms[roomId] || rooms[roomId].length === 0) {
-            rooms[roomId] = [];
+        // Basit oda takibi (Sadece bağlantı kopmalarını bildirmek için)
+        if (!rooms[roomId]) rooms[roomId] = [];
+        rooms[roomId].push({ socketId: socket.id, username });
+        
+        socket.join(roomId);
 
-            const user = { socketId: socket.id, username, isHost: true };
-            rooms[roomId].push(user);
-            socket.join(roomId);
-
-            if (socket.jitsiSession) {
-                try { socket.jitsiSession.disconnect(); } catch (e) { }
-            }
-
-            console.log(`Oda oluşturuldu: ${roomId}, Host: ${username}. Jitsi bağlantısı başlatılıyor...`);
-            socket.emit("room-joined", { status: "approved", isHost: true, users: rooms[roomId] });
-
-            socket.jitsiSession = new JitsiClient(socket, roomId, username, jitsiDomain);
-            socket.jitsiSession.connect();
-            return;
+        if (socket.jitsiSession) {
+            try { socket.jitsiSession.disconnect(); } catch (e) { }
         }
 
-        // 2. Oda var, içeride Host var mı kontrol et.
-        const hostUser = rooms[roomId].find(user => user.isHost);
-        if (hostUser) {
-            // Host'a bildirim gönder: "Bu kişi girmek istiyor"
-            io.to(hostUser.socketId).emit("join-request", {
-                socketId: socket.id,
-                username,
-                jitsiDomain
-            });
+        console.log(`Jitsi bağlantısı başlatılıyor: Room=${roomId}, User=${username}`);
+        
+        // Onay beklemeden doğrudan "approved" dönüyoruz (Host/Guest ayrımı bitti)
+        socket.emit("room-joined", { 
+            status: "approved", 
+            isHost: false, // Artık host kavramı yok
+            users: rooms[roomId] 
+        });
 
-            socket.emit("waiting-approval");
-            console.log(`${username} bekleme odasına alındı (Host onayı bekleniyor).`);
-        } else {
-            const user = { socketId: socket.id, username, isHost: true };
-            rooms[roomId].push(user);
-            socket.join(roomId);
-
-            if (socket.jitsiSession) {
-                try { socket.jitsiSession.disconnect(); } catch (e) { }
-            }
-
-            console.log(`Host düştüğü için ${username} yeni Host yapıldı. Jitsi bağlantısı başlatılıyor...`);
-            socket.emit("room-joined", { status: "approved", isHost: true, users: rooms[roomId] });
-
-            socket.jitsiSession = new JitsiClient(socket, roomId, username, jitsiDomain);
-            socket.jitsiSession.connect();
-        }
+        socket.jitsiSession = new JitsiClient(socket, roomId, username, jitsiDomain);
+        socket.jitsiSession.connect();
     });
 
-    // Host join-request uyarısına "approve" veya "reject" derse:
+    // Artık onay mekanizması yok, bu event boş dönebilir veya kaldırılabilir
     socket.on('handle-join-request', (data) => {
-        const decision = data.decision;
-        const requesterId = data.requesterId;
-        const requesterName = data.requesterName;
-        const jitsiDomain = data.jitsiDomain || 'meet.jit.si';
-
-        const roomEntries = Object.entries(rooms).find(([id, users]) =>
-            users.some(u => u.socketId === socket.id && u.isHost)
-        );
-
-        if (!roomEntries) {
-            console.log("Yetkisiz işlem denemesi veya oda bulunamadı.");
-            return;
-        }
-
-        const [roomId, users] = roomEntries;
-
-        if (decision === "approve") {
-            rooms[roomId].push({
-                socketId: requesterId,
-                username: requesterName,
-                isHost: false
-            });
-
-            const requesterSocket = io.sockets.sockets.get(requesterId);
-            if (requesterSocket) {
-                requesterSocket.join(roomId);
-
-                console.log(`${requesterName} odaya kabul edildi. Jitsi bağlantısı BAŞLATILIYOR...`);
-                requesterSocket.emit("room-joined", {
-                    status: "approved",
-                    isHost: false,
-                    users: rooms[roomId]
-                });
-
-                if (requesterSocket.jitsiSession) {
-                    try { requesterSocket.jitsiSession.disconnect(); } catch (e) { }
-                }
-                requesterSocket.jitsiSession = new JitsiClient(requesterSocket, roomId, requesterName, jitsiDomain);
-                requesterSocket.jitsiSession.connect();
-            }
-
-            io.to(roomId).emit("room-users", rooms[roomId]);
-        } else {
-            const requesterSocket = io.sockets.sockets.get(requesterId);
-            if (requesterSocket) {
-                requesterSocket.emit("join-rejected");
-                console.log(`${requesterName} reddedildi.`);
-            }
-        }
+        console.log("handle-join-request yoksayildi (Eski mod artik aktif degil).");
     });
 
     socket.on('webrtc-answer', (data) => {
