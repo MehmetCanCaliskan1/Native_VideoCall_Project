@@ -8,6 +8,11 @@ protocol WebRTCClientDelegate: AnyObject {
     func didConnectWebRTC()
     func didDisconnectWebRTC()
     func onPeersConnectionStatusChange(connected: Bool)
+    // KRİTİK: UNIFIED_PLAN modunda remote video track geldiğinde UI'yı bilgilendirir
+    func didReceiveRemoteVideoTrack(videoTrack: RTCVideoTrack)
+    // KRİTİK: DataChannel lifecycle — JVB'ye ReceiverVideoConstraints göndermek için
+    func didDataChannelOpen()
+    func didReceiveDataChannelMessage(message: String)
 }
 
 class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
@@ -23,6 +28,12 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
     private var remoteRenderView: RTCMTLVideoView?
     private var remoteView: UIView!
     private var remoteStream: RTCMediaStream?
+    // KRİTİK: Remote video track lifecycle yönetimi — renegotiation sırasında eski track'i düzgün kaldırmak için
+    private var currentRemoteVideoTrack: RTCVideoTrack?
+    
+    // KRİTİK: DataChannel — JVB'ye ReceiverVideoConstraints göndermek için ZORUNLU
+    private var dataChannel: RTCDataChannel?
+    private var dcMessageQueue: [String] = []
     
     private var channels: (video: Bool, audio: Bool) = (false, false)
     private var useFrontCamera = true
@@ -124,6 +135,17 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
             }
             if self.channels.audio {
                 self.peerConnection!.add(localAudioTrack, streamIds: ["stream-0"])
+            }
+            
+            // KRİTİK: bridge-channel DataChannel oluştur (Jitsi standardı)
+            // JVB bu kanal üzerinden ReceiverVideoConstraints bekler
+            let dcConfig = RTCDataChannelConfiguration()
+            if let dc = self.peerConnection!.dataChannel(forLabel: "bridge-channel", configuration: dcConfig) {
+                self.dataChannel = dc
+                self.setupDataChannel(dc)
+                print("✅ Proaktif bridge-channel DataChannel oluşturuldu")
+            } else {
+                print("⚠️ bridge-channel DataChannel oluşturulamadı")
             }
         }
         
@@ -378,13 +400,13 @@ extension WebRTCClient {
     }
     
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
-        print("Did add remote stream (Plan-B fallback)")
+        print("Did add remote stream (Plan-B callback) — UNIFIED_PLAN modunda onTrack kullanılıyor")
         self.remoteStream = stream
         
-        if let track = stream.videoTracks.first {
-            print("Remote video track found (stream callback)")
-            track.add(remoteRenderView!)
-        }
+        // KRİTİK: UNIFIED_PLAN modunda bu callback onTrack'tan ÖNCE tetiklenebilir.
+        // Çift binding'i önlemek için burada DOĞRUDAN render view'a ekleme YAPMIYORUZ.
+        // Remote video track yönetimi didAdd rtpReceiver (onTrack) üzerinden yapılacak.
+        print("ℹ️ [didAdd stream] UNIFIED_PLAN: video track sink'e burada EKLENMİYOR, onTrack bekleniyor.")
         
         if let audioTrack = stream.audioTracks.first {
             print("Remote audio track found")
@@ -398,12 +420,30 @@ extension WebRTCClient {
         let track = rtpReceiver.track
         print("onTrack (Unified Plan): kind=\(track?.kind ?? "nil"), id=\(track?.trackId ?? "nil"), enabled=\(track?.isEnabled ?? false)")
         
-        if let videoTrack = track as? RTCVideoTrack {
-            print("✅ Remote VIDEO track bulundu (onTrack), render view'a ekleniyor")
-            DispatchQueue.main.async {
-                videoTrack.add(self.remoteRenderView!)
-            }
+      if let videoTrack = track as? RTCVideoTrack {
+    print("✅ Remote VIDEO track bulundu (id=\(videoTrack.trackId))")
+    
+    // ZORLAMA: Bazı Jitsi versiyonlarında track disabled gelebilir
+    videoTrack.isEnabled = true 
+    
+    DispatchQueue.main.async {
+        // RenderView'ın frame'ini kontrol et (Görüntünün oluşması için 0 olmamalı)
+        if self.remoteRenderView?.frame == .zero {
+            self.remoteRenderView?.frame = self.remoteView.bounds
         }
+        
+        if let oldTrack = self.currentRemoteVideoTrack, oldTrack != videoTrack {
+            oldTrack.remove(self.remoteRenderView!)
+        }
+        
+        self.currentRemoteVideoTrack = videoTrack
+        videoTrack.add(self.remoteRenderView!)
+        
+        // MetalView'ın render yapması için görünür olduğundan emin ol
+        self.remoteRenderView?.isHidden = false
+        self.remoteView.bringSubviewToFront(self.remoteRenderView!)
+    }
+}
         
         if let audioTrack = track as? RTCAudioTrack {
             print("✅ Remote AUDIO track bulundu (onTrack)")
@@ -422,7 +462,114 @@ extension WebRTCClient {
     
  
     func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
-        print("Data channel opened but ignored (Chat feature removed)")
+        let label = dataChannel.label;
+        print("📡 JVB tarafından DataChannel açıldı: \(label)")
+        
+        // bridge-channel ise kaydet ve observer ekle
+        if self.dataChannel == nil || label == "bridge-channel" {
+            self.dataChannel = dataChannel
+            self.setupDataChannel(dataChannel)
+            
+            if dataChannel.readyState == .open {
+                self.onBridgeChannelOpen()
+            }
+        }
+    }
+    
+    // MARK: - DataChannel Support
+    private func setupDataChannel(_ dc: RTCDataChannel) {
+        dc.delegate = self
+    }
+    
+    private func onBridgeChannelOpen() {
+        print("📡 bridge-channel AÇILDI! JVB'ye istek gönderiliyor...")
+    
+    // JVB'ye "Bana tüm katılımcıların görüntüsünü en fazla 720p olarak gönder" diyoruz
+    // Daha genel bir istek: "Kim varsa bana en yüksek kalitede gönder"
+let simpleConstraints = """
+{
+    "colibriClass": "ReceiverVideoConstraints",
+    "lastN": 20,
+    "selectedEndpoints": [], 
+    "defaultConstraints": { "maxHeight": 720 }
+}
+
+"""
+self.sendDataChannelMessage(simpleConstraints)
+        // Bekleyen mesajları gönder
+        for msg in dcMessageQueue {
+            actuallySendDCMessage(msg)
+        }
+        dcMessageQueue.removeAll()
+        
+        // Delegate'e bildir
+        DispatchQueue.main.async {
+            self.delegate?.didDataChannelOpen()
+        }
+    }
+    
+    /// Gateway'den gelen mesajı DataChannel üzerinden JVB'ye iletir
+    func sendDataChannelMessage(_ message: String) {
+        if let dc = dataChannel, dc.readyState == .open {
+            actuallySendDCMessage(message)
+        } else {
+            print("⚠️ DataChannel henüz açık değil, mesaj kuyruğa alındı")
+            dcMessageQueue.append(message)
+        }
+    }
+    
+    private func actuallySendDCMessage(_ message: String) {
+        guard let dc = dataChannel, dc.readyState == .open else { return }
+        if let data = message.data(using: .utf8) {
+            let buffer = RTCDataBuffer(data: data, isBinary: false)
+            let success = dc.sendData(buffer)
+            if success {
+                print("✅ DataChannel → JVB mesaj gönderildi: \(message.prefix(100))")
+            } else {
+                print("❌ DataChannel mesaj gönderilemedi")
+            }
+        }
+    }
+}
+
+// MARK: - RTCDataChannelDelegate
+extension WebRTCClient: RTCDataChannelDelegate {
+    func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+        print("📡 DataChannel [\(dataChannel.label)] state: \(dataChannel.readyState.rawValue)")
+        if dataChannel.readyState == .open {
+            onBridgeChannelOpen()
+        }
+    }
+    
+    func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        guard let msgStr = String(data: buffer.data, encoding: .utf8) else { return }
+        
+        // JSON bazlı JVB mesajlarını logla
+        if let jsonData = msgStr.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+           let colibriClass = json["colibriClass"] as? String {
+            switch colibriClass {
+            case "ServerHello":
+                print("📡 JVB ServerHello alındı — bridge-channel tamamen aktif!")
+            case "EndpointConnectivityStatusChangeEvent":
+                let endpoint = json["endpoint"] as? String ?? "?"
+                let active = json["active"] as? Bool ?? false
+                print("📡 JVB Endpoint \(endpoint): active=\(active)")
+            case "ForwardedSources":
+                print("📡 JVB ForwardedSources: \(msgStr.prefix(200))")
+            case "SenderSourceConstraints":
+                print("📡 JVB SenderSourceConstraints: \(msgStr.prefix(150))")
+            default:
+                print("📡 JVB DataChannel mesajı (\(colibriClass)): \(msgStr.prefix(100))")
+            }
+        } else {
+            print("📡 DataChannel mesaj: \(msgStr.prefix(100))")
+        }
+        
+        // Delegate'e bildir
+        DispatchQueue.main.async {
+            self.delegate?.didReceiveDataChannelMessage(message: msgStr)
+        }
     }
 }
 

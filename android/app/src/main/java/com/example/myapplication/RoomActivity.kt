@@ -66,6 +66,8 @@ class RoomActivity : AppCompatActivity(), RtcListener {
     private var dY = 0f
     private var lastAction = 0
     private var messageBottomSheet: BottomSheetDialog? = null
+    // KRİTİK: Remote video track lifecycle — renegotiation'da eski track'i kaldırmak için
+    private var currentRemoteVideoTrack: org.webrtc.VideoTrack? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -292,6 +294,14 @@ class RoomActivity : AppCompatActivity(), RtcListener {
             // this will give exact size which remote peer will see
             Log.d(TAG, "remoteView size: ${bitmap.width} ${bitmap.height}")
 
+            // KRİTİK: İlk frame geldiğinde overlay'i kesin olarak gizle (onAddRemoteVideoTrack'te kaçırılmış olabilir)
+            if (waitingOverlay.visibility == View.VISIBLE) {
+                runOnUiThread {
+                    Log.i(TAG, "📹 [remoteView] İlk frame alındı! Overlay gizleniyor.")
+                    waitingOverlay.visibility = View.GONE
+                }
+            }
+
             val screenWidth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 windowManager.currentWindowMetrics.bounds.width()
             } else {
@@ -488,32 +498,45 @@ class RoomActivity : AppCompatActivity(), RtcListener {
 
     override fun onAddRemoteStream(remoteStream: MediaStream) {
         Log.d(TAG, "onAddRemoteStream")
+        // KRİTİK: UNIFIED_PLAN modunda remote video track yönetimi onTrack/onAddRemoteVideoTrack
+        // üzerinden yapılır. Burada sink eklemiyoruz — çift binding sorununu önler.
+        Log.i(TAG, "ℹ️ [onAddRemoteStream] UNIFIED_PLAN modunda bu callback'te sink eklenmez.")
 
         runOnUiThread {
-            // Remote view'i tekrar görünür yap
             Log.d(TAG, "📹 [onAddRemoteStream] Remote Medya Algılandı, HUD gizleniyor...")
             waitingOverlay.visibility = View.GONE
             remoteView.visibility = View.VISIBLE
-        }
-
-        if (remoteStream.videoTracks.isNotEmpty()) {
-            val remoteVideoTrack = remoteStream.videoTracks[0]
-            Log.i(TAG, "📹 [onAddRemoteStream] Video Track eklendi: ID=${remoteVideoTrack.id()}")
-            remoteVideoTrack.addSink(remoteView)
-        } else {
-            Log.w(TAG, "⚠️ [onAddRemoteStream] Remote stream alındı ama video track YOK!")
         }
     }
 
     // UNIFIED_PLAN modunda onTrack ile gelen VideoTrack buraya gelir
     override fun onAddRemoteVideoTrack(videoTrack: org.webrtc.VideoTrack) {
-        Log.d(TAG, "📹 [onAddRemoteVideoTrack] UNIFIED_PLAN remote video alındı (ID=${videoTrack.id()})")
-        runOnUiThread {
-            waitingOverlay.visibility = View.GONE
-            remoteView.visibility = View.VISIBLE
-        }
+        Log.i(TAG, "📹 [onAddRemoteVideoTrack] UNIFIED_PLAN remote video alındı (ID=${videoTrack.id()}, enabled=${videoTrack.enabled()})")
         videoTrack.setEnabled(true)
-        videoTrack.addSink(remoteView)
+        // KRİTİK: addSink ana thread'de yapılmalı (SurfaceViewRenderer thread safety)
+        runOnUiThread {
+            try {
+                // Eski remote video track'i sink'ten kaldır (renegotiation güvenliği)
+                val oldTrack = currentRemoteVideoTrack
+                if (oldTrack != null && oldTrack != videoTrack) {
+                    Log.i(TAG, "🔄 [onAddRemoteVideoTrack] Eski track kaldırılıyor (ID=${oldTrack.id()})")
+                    try {
+                        oldTrack.removeSink(remoteView)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "⚠️ Eski track removeSink hatası (normal olabilir)", e)
+                    }
+                }
+                currentRemoteVideoTrack = videoTrack
+
+                waitingOverlay.visibility = View.GONE
+                remoteView.visibility = View.VISIBLE
+                videoTrack.addSink(remoteView)
+                remoteView.requestLayout()
+                Log.i(TAG, "✅ [onAddRemoteVideoTrack] Remote video track remoteView'a bağlandı ve layout tetiklendi!")
+            } catch (e: Exception) {
+                Log.e(TAG, "❌ [onAddRemoteVideoTrack] addSink hatası", e)
+            }
+        }
     }
 
     override fun onRemoveRemoteStream() {

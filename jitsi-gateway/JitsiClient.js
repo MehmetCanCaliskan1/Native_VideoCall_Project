@@ -10,7 +10,8 @@ class JitsiClient {
         this.roomName = roomName.toLowerCase();
         this.displayName = displayName;
         this.domain = domain;
-        this.remoteSources = new Set(); // SSRC yerine modern Jitsi için "Source Name" takibi (örn: endpoint-v0)
+        this.remoteSources = new Set(); // Modern Jitsi için "Source Name" takibi (örn: endpoint-v0)
+        this.remoteEndpoints = new Set(); // Legacy JVB uyumluluğu için endpoint ID takibi
 
 
         // meet.jit.si üzerinde anonim giriş yapabilmek için "guest.meet.jit.si".
@@ -44,9 +45,12 @@ class JitsiClient {
         this.colibriWsUrl = null;
         this.colibriWs = null;
         this.colibriWsConnected = false;
+        this.jingleResponderJid = null; // KRİTİK: Jicofo'nun Offer'ı gönderdiği adresi (to) saklamak için
 
         this.answerSent = false;
         this.iceQueue = [];
+        // KRİTİK: Zaten yanıtlanmış IQ ID'lerini takip et (library auto-error engellemek için)
+        this.handledIqIds = new Set();
     }
 
     connect() {
@@ -61,6 +65,20 @@ class JitsiClient {
 
         // loglar
         debug(this.xmpp, true);
+
+        // KRİTİK: @xmpp/client kütüphanesi, IQ set/get stanzalarını "işlenmemiş" olarak algılayıp
+        // otomatik service-unavailable error yanıtı gönderir. Bu, Jicofo'yu yanıltır.
+        // Monkey-patch ile bu auto-error davranışını engelleriz.
+        const originalSend = this.xmpp.send.bind(this.xmpp);
+        this.xmpp.send = async (stanza) => {
+            // Library'nin auto-error yanıtını engelle (zaten result gönderdik)
+            if (stanza && typeof stanza.is === 'function' && stanza.is('iq') &&
+                stanza.attr('type') === 'error' && stanza.attr('id') &&
+                this.handledIqIds.has(stanza.attr('id'))) {
+                return; // Bu IQ zaten result ile yanıtlandı, auto-error'ı engelle
+            }
+            return originalSend(stanza);
+        };
 
         this.xmpp.on('error', err => {
             console.error('XMPP Bağlantı Hatası ❌', err.toString());
@@ -164,9 +182,11 @@ class JitsiClient {
         if (stanza.is('iq')) {
             const type = stanza.attr('type');
 
-            // IQ error'ları logla (debug amaçlı)
+            // IQ error'ları logla (detaylı)
             if (type === 'error') {
-                console.log(`⚠️ IQ Error alındı from=${stanza.attr('from')}, id=${stanza.attr('id')}`);
+                const errorNode = stanza.getChild('error');
+                const errorStr = errorNode ? errorNode.toString() : 'Bilinmeyen Hata';
+                console.log(`⚠️ IQ Error alındı from=${stanza.attr('from')}, id=${stanza.attr('id')}\nHATA DETAYI: ${errorStr}`);
                 return;
             }
 
@@ -209,17 +229,16 @@ class JitsiClient {
             const acknowledgeIq = () => {
                 const id = stanza.attr('id');
                 const from = stanza.attr('from');
-                if (id && from && stanza.attr('type') === 'set') {
+                if (id && from && stanza.attr('type') === 'set' && !this.handledIqIds.has(id)) {
+                    this.handledIqIds.add(id);
                     this.xmpp.send(xml('iq', { type: 'result', to: from, id: id }));
                 }
             };
 
             const jingleNode = stanza.getChild('jingle');
 
-            // Jicofo'dan gelen herhangi bir Jingle aksiyonunu (session-initiate, source-add, transport-info) ACK'le!
-            if (jingleNode) {
-                acknowledgeIq();
-            }
+            // NOT: Her Jingle aksiyonu kendi handler'ında TEK BİR ACK gönderir.
+            // Burada generic ACK YAPILMAZ (duplicate response önleme).
 
             const jingleStr = jingleNode ? jingleNode.toString() : '';
             if (jingleStr.includes('web-socket')) {
@@ -232,6 +251,7 @@ class JitsiClient {
 
                 // Jitsi P2P modunu engelleme (JVB'ye zorlamak için)
                 if (fromJicofoJid && !fromJicofoJid.includes('focus')) {
+                    acknowledgeIq();
                     console.log('⚠️ P2P (Peer-to-Peer) session-initiate alındı! JVB fallback için reddediliyor...');
                     const declineIq = xml('iq', { to: fromJicofoJid, type: 'set', id: `decline${uuidv4().substring(0, 8)}` },
                         xml('jingle', { xmlns: 'urn:xmpp:jingle:1', action: 'session-terminate', sid: jingleNode.attr('sid') },
@@ -242,10 +262,12 @@ class JitsiClient {
                     return; // P2P teklifini yoksay
                 }
 
+                acknowledgeIq();
                 console.log(`Jicofo (Jitsi) size bir OFFER gönderdi! 📹 SID: ${jingleNode.attr('sid')}`);
 
                 this.jingleSessionId = jingleNode.attr('sid');
                 this.jicofoJid = fromJicofoJid;
+                this.jingleResponderJid = stanza.attr('to'); // Jicofo'nun bizi tanıdığı adres
                 this.answerSent = false;
                 this.iceQueue = [];
 
@@ -261,6 +283,9 @@ class JitsiClient {
                             const sourceName = s.attr('name');
                             if (sourceName && !sourceName.startsWith('jvb-')) {
                                 this.remoteSources.add(sourceName);
+                                // Endpoint ID'yi source name'den çıkar (format: endpointId-v0 veya endpointId-a0)
+                                const epMatch = sourceName.match(/^(.+)-[av]\d+$/);
+                                if (epMatch) this.remoteEndpoints.add(epMatch[1]);
                                 console.log(`🎯 Initial Remote Source eklendi: ${sourceName}`);
                             } else if (sourceName) {
                                 console.log(`⏭️ JVB dahili kaynağı atlanıyor: ${sourceName}`);
@@ -268,21 +293,11 @@ class JitsiClient {
                         });
                     }
                 });
+                console.log(`📊 Remote Sources toplam: [${Array.from(this.remoteSources).join(', ')}]`);
+                console.log(`📊 Remote Endpoints toplam: [${Array.from(this.remoteEndpoints).join(', ')}]`);
 
                 // KRİTİK: Colibri WebSocket URL'ini tüm jingle ağacında ara
-                const findWebSocket = (element) => {
-                    if (!element || typeof element.getChildren !== 'function') return null;
-                    if (element.getName() === 'web-socket' && element.attr('url')) {
-                        return element.attr('url');
-                    }
-                    for (const child of element.getChildren()) {
-                        const wsUrl = findWebSocket(child);
-                        if (wsUrl) return wsUrl;
-                    }
-                    return null;
-                };
-
-                this.colibriWsUrl = findWebSocket(jingleNode);
+                this.colibriWsUrl = this._findWebSocket(jingleNode);
 
                 // Jingle'dan WebRTC SDP'sine dönüşüm
                 const sdpStringFromJicofo = this.convertJingleOfferToSdp(jingleNode);
@@ -305,19 +320,7 @@ class JitsiClient {
                 console.log('Jitsi Sunucusundan ICE Candidate (veya Transport Info) Alındı 🌐');
 
                 // KRİTİK: Bazen JVB WebSocket URL'sini transport-info içinde gönderir!
-                const findWebSocket = (element) => {
-                    if (!element || typeof element.getChildren !== 'function') return null;
-                    if (element.getName() === 'web-socket' && element.attr('url')) {
-                        return element.attr('url');
-                    }
-                    for (const child of element.getChildren()) {
-                        const wsUrl = findWebSocket(child);
-                        if (wsUrl) return wsUrl;
-                    }
-                    return null;
-                };
-
-                const possibleWsUrl = findWebSocket(jingleNode);
+                const possibleWsUrl = this._findWebSocket(jingleNode);
                 if (possibleWsUrl && !this.colibriWsUrl) {
                     this.colibriWsUrl = possibleWsUrl;
                     console.log(`🌐 Colibri WebSocket URL (transport-info XML'den) bulundu: ${this.colibriWsUrl}`);
@@ -354,9 +357,6 @@ class JitsiClient {
                         });
                     }
                 });
-
-                // XMPP Kuralları: "ICE Candidate bilgilerini aldım" diye 'result' dönmeliyiz
-                this.xmpp.send(xml('iq', { type: 'result', to: stanza.attr('from'), id: stanza.attr('id') }));
             }
             else if (jingleNode && (jingleNode.attr('action') === 'source-add' || jingleNode.attr('action') === 'source-remove')) {
                 const action = jingleNode.attr('action');
@@ -374,13 +374,25 @@ class JitsiClient {
                         sources.forEach(s => {
                             const sourceName = s.attr('name');
                             if (sourceName) {
+                                // Endpoint ID'yi source name'den çıkar
+                                const epMatch = sourceName.match(/^(.+)-[av]\d+$/);
+                                const endpointId = epMatch ? epMatch[1] : null;
+
                                 if (action === 'source-add' && !sourceName.startsWith('jvb-')) {
                                     this.remoteSources.add(sourceName);
-                                    console.log(`    Source: ${sourceName} (Eklendi)`);
+                                    if (endpointId) this.remoteEndpoints.add(endpointId);
+                                    console.log(`    Source: ${sourceName} (Eklendi, endpoint=${endpointId})`);
                                 } else if (action === 'source-add') {
                                     console.log(`    Source: ${sourceName} (JVB Kaynağı, Atlanıyor)`);
                                 } else if (action === 'source-remove') {
                                     this.remoteSources.delete(sourceName);
+                                    // Endpoint'in başka source'u var mı kontrol et
+                                    if (endpointId) {
+                                        const hasOtherSources = Array.from(this.remoteSources).some(src => src.startsWith(endpointId + '-'));
+                                        if (!hasOtherSources) {
+                                            this.remoteEndpoints.delete(endpointId);
+                                        }
+                                    }
                                     console.log(`    Source: ${sourceName} (Silindi)`);
                                 }
                             }
@@ -388,8 +400,18 @@ class JitsiClient {
                     }
                 });
 
-                // XMPP yanıtını hemen gönder
-                this.xmpp.send(xml('iq', { type: 'result', to: stanza.attr('from'), id: stanza.attr('id') }));
+                console.log(`📊 Source-${action} sonrası Remote Sources: [${Array.from(this.remoteSources).join(', ')}]`);
+                console.log(`📊 Source-${action} sonrası Remote Endpoints: [${Array.from(this.remoteEndpoints).join(', ')}]`);
+
+                // XMPP yanıtını hemen gönder (tek seferlik)
+                acknowledgeIq();
+
+                // KRİTİK: source-add/remove sonrası ReceiverVideoConstraints TEKRAR gönderilmeli!
+                // JVB, yeni katılımcının video'sunu forward etmek için güncellenen constraints'i bilmelidir.
+                setTimeout(() => {
+                    console.log(`🔄 ${action} sonrası ReceiverVideoConstraints yeniden gönderiliyor...`);
+                    this.sendReceiverVideoConstraints();
+                }, 500);
 
                 // KRİTİK: source-add/remove geldiğinde mevcut Jingle offer'ı güncelle ve yeni SDP oluştur
                 if (this.lastJingleOfferNode) {
@@ -419,7 +441,7 @@ class JitsiClient {
             // Diğer tüm Jingle aksiyonları için (session-info, vb.) hata dönmemesi adına result gönderelim
             else if (jingleNode && jingleNode.attr('action')) {
                 console.log(`Jitsi Sunucusundan '${jingleNode.attr('action')}' aksiyonu alındı, kabul ediliyor.`);
-                this.xmpp.send(xml('iq', { type: 'result', to: stanza.attr('from'), id: stanza.attr('id') }));
+                acknowledgeIq();
             }
         }
     }
@@ -440,7 +462,7 @@ class JitsiClient {
                 action: 'session-accept',
                 sid: this.jingleSessionId,
                 initiator: this.jicofoJid,
-                responder: this.boundJid || this.myJid
+                responder: this.jingleResponderJid || this.myJid // Jicofo'nun beklediği tam adres
             });
 
             console.log(`\n=== MOBILE SDP ANSWER PARSED ===`);
@@ -476,10 +498,10 @@ class JitsiClient {
                             port: (m.sctpPort || 5000).toString(),
                             protocol: 'webrtc-datachannel',
                             streams: '1024',
-                            xmlns: 'urn:xmpp:jingle:transports:sctp:0'
+                            xmlns: 'urn:xmpp:jingle:apps:sctp:1'
                         });
                         description.append(sctpmap);
-                        jitsiContentName = 'data'; // Jitsi her zaman 'data' bekler sctp için
+                        jitsiContentName = jitsiContentName || 'data'; // 'data' fallback
                     } else {
                         description = xml('description', { xmlns: 'urn:xmpp:jingle:apps:rtp:1', media: m.type });
                         if (m.rtp) {
@@ -612,18 +634,24 @@ class JitsiClient {
             }
 
             // KRİTİK: BUNDLE grubu - Jitsi'de ses, video ve data aynı port/ice üzerinden akar.
-            // Unified Plan'de birden fazla m=video varsa hepsi BUNDLE grubunda olmalı.
-            const mids = sdpObj.media.map(m => m.mid).filter(mid => mid !== undefined);
             const groupNode = xml('group', { xmlns: 'urn:xmpp:jingle:apps:grouping:0', semantics: 'BUNDLE' });
-            mids.forEach(mid => {
-                const contentName = this.midToContentName[mid] || mid;
-                groupNode.append(xml('content', { name: contentName }));
+            sdpObj.media.forEach(m => {
+                const jitsiContentName = this.midToContentName[m.mid] || this.midToContentName[m.type] || m.mid || m.type;
+                if (jitsiContentName) {
+                    groupNode.append(xml('content', { name: jitsiContentName }));
+                }
             });
             jingleSessionAccept.append(groupNode);
 
             const sessionAcceptIq = xml('iq', { to: this.jicofoJid, type: 'set', id: `answer${uuidv4().substring(0, 8)}` }, jingleSessionAccept);
+
+            console.log("\n===============================================");
+            console.log("📤 GİDEN JINGLE [session-accept] XML:");
+            console.log(jingleSessionAccept.toString());
+            console.log("===============================================\n");
+
             this.xmpp.send(sessionAcceptIq);
-            console.log("Jingle Answer gönderildi (ICE, BUNDLE, source-name dahil!)");
+            console.log("Jingle Answer (session-accept) gönderildi.");
 
             // Jicofo'nun ICE candidate'leri reddetmesini engellemek için, session-accept'den sonra sıraya alınan ICE'leri yolluyoruz.
             this.answerSent = true;
@@ -698,7 +726,7 @@ class JitsiClient {
                         action: 'transport-info',
                         sid: this.jingleSessionId,
                         initiator: this.jicofoJid,
-                        responder: this.boundJid || this.myJid
+                        responder: this.jingleResponderJid || this.myJid
                     },
                         xml('content', { name: contentName, creator: 'initiator' }, transport)
                     );
@@ -857,62 +885,39 @@ class JitsiClient {
                     // Kendi SSRC'lerimizi başlangıç offer'ında da filtrele (Loopback önleme)
                     const mySSRCs = this.localSSRCs[desc.attr('media')] || [];
 
+                    // Unified Plan Uyumlaştırma: Tüm remote katılımcıları TEK BİR track (MSID) gibi gösteriyoruz.
+                    // Bu sayede Android WebRTC stack'i track ID değişimi nedeniyle render'ı bozmaz.
+                    const templateCname = `cname-${jitsiContentName}-remote`;
+                    const templateMsid = `${jitsiContentName}-remote-stream ${jitsiContentName}-remote-track`;
+
                     ssrcs.forEach(src => {
                         const ssrcVal = src.attr('ssrc');
                         if (mySSRCs.includes(ssrcVal) || mySSRCs.includes(parseInt(ssrcVal))) {
                             return;
                         }
 
+                        // Tüm remote SSRC'leri aynı MSID ve CNAME altına topluyoruz (Unified Plan uyumu)
+                        media.ssrcs.push({ id: parseInt(ssrcVal), attribute: 'cname', value: templateCname });
+                        media.ssrcs.push({ id: parseInt(ssrcVal), attribute: 'msid', value: templateMsid });
+
                         const params = src.getChildren('parameter');
-                        let hasCname = false;
-                        if (params.length > 0) {
-                            params.forEach(param => {
-                                const attrName = param.attr('name');
-                                if (attrName === 'cname') hasCname = true;
-                                media.ssrcs.push({
-                                    id: parseInt(ssrcVal),
-                                    attribute: attrName,
-                                    value: param.attr('value')
-                                });
-                            });
-                        }
-
-                        // KRİTİK: WebRTC PLAN_B, cname OLMADAN onAddStream'i ASLA tetiklemez!
-                        // Jitsi'nin source-add'inde sıklıkla sadece 'msid' olup 'cname' olmaz.
-                        // cname yoksa sentetik cname ekle, yoksa Android uzak videoyu göremez!
-                        if (!hasCname) {
-                            const sourceName = src.attr('name') || `remote-${ssrcVal}`;
-                            console.log(`⚠️ SSRC ${ssrcVal} için cname eksik! Sentetik cname ekleniyor.`);
-                            media.ssrcs.push({
-                                id: parseInt(ssrcVal),
-                                attribute: 'cname',
-                                value: `cname-${sourceName}`
-                            });
-                            // msid de yoksa ekle
-                            if (params.length === 0) {
-                                media.ssrcs.push({
-                                    id: parseInt(ssrcVal),
-                                    attribute: 'msid',
-                                    value: `${sourceName} ${sourceName}`
-                                });
+                        params.forEach(p => {
+                            const name = p.attr('name');
+                            if (name !== 'cname' && name !== 'msid' && name !== 'mslabel' && name !== 'label') {
+                                media.ssrcs.push({ id: parseInt(ssrcVal), attribute: name, value: p.attr('value') });
                             }
-                        }
-                    });
-                    console.log(`📋 ${type} için SDP SSRC sayısı: ${media.ssrcs.length} satır`);
-                }
-
-                const ssrcGroups = desc.getChildren('ssrc-group');
-                if (ssrcGroups.length > 0) {
-                    media.ssrcGroups = [];
-                    ssrcGroups.forEach(sg => {
-                        // FID (RTX) gruplarını Android için şimdilik devre dışı bırakıyoruz (Uyumluluk için)
-                        if (sg.attr('semantics') === 'FID') return;
-
-                        media.ssrcGroups.push({
-                            semantics: sg.attr('semantics'),
-                            ssrcs: sg.getChildren('source').map(s => s.attr('ssrc')).join(' ')
                         });
                     });
+
+                    const ssrcGroups = desc.getChildren('ssrc-group');
+                    if (ssrcGroups.length > 0) {
+                        media.ssrcGroups = [];
+                        ssrcGroups.forEach(sg => {
+                            const groupSsrcs = sg.getChildren('source').map(s => s.attr('ssrc'));
+                            media.ssrcGroups.push({ semantics: sg.attr('semantics'), ssrcs: groupSsrcs.join(' ') });
+                        });
+                    }
+                    console.log(`📋 ${type} Maskeleme: ${media.ssrcs.length / 2} SSRC, Template: ${templateMsid}`);
                 }
 
                 sdpObj.media.push(media);
@@ -1129,7 +1134,7 @@ class JitsiClient {
                         action: 'transport-info',
                         sid: this.jingleSessionId,
                         initiator: this.jicofoJid,
-                        responder: this.boundJid || this.myJid
+                        responder: this.jingleResponderJid || this.myJid
                     },
                         xml('content', { name: jitsiContentName, creator: 'initiator' }, transport)
                     );
@@ -1151,24 +1156,95 @@ class JitsiClient {
 
     // Colibri WebSocket bağlantısı — JVB'ye ReceiverVideoConstraints göndermek için
     connectColibriWebSocket() {
-        console.log('📡 meet.jit.si üzerinde WebSocket (404) atlanıyor. bridge-channel (DataChannel) üzerinden video yönlendirme yapılacak.');
+        if (!this.colibriWsUrl) {
+            console.log('📡 Colibri WebSocket URL bulunamadı, fallback DataChannel.');
+            return;
+        }
 
-        // İlk bağlantıda DC'nin açılmasını bekleyip periyodik olarak gönderelim (ilk 10sn içinde 2-3 kez)
-        setTimeout(() => this.sendReceiverVideoConstraints(), 3000);
-        setTimeout(() => this.sendReceiverVideoConstraints(), 7000);
+        if (this.colibriWsConnected && this.colibriWs && this.colibriWs.readyState === WebSocket.OPEN) return;
+
+        // Eski bağlantıyı temizle
+        if (this.colibriWs) {
+            try { this.colibriWs.close(); } catch (e) {}
+            this.colibriWs = null;
+        }
+
+        console.log(`📡 Colibri WebSocket bağlanılıyor: ${this.colibriWsUrl}`);
+
+        try {
+            // KRİTİK: meet.jit.si ve diğer Jitsi instance'ları Origin kontrolü yapar!
+            const origin = `https://${this.domain}`;
+            
+            this.colibriWs = new WebSocket(this.colibriWsUrl, {
+                headers: {
+                    'Origin': origin,
+                    'User-Agent': 'Mozilla/5.0 (NodeJS Gateway)'
+                }
+            });
+
+            this.colibriWs.on('open', () => {
+                console.log(`✅ JVB Colibri WebSocket BAĞLANDI! (Origin: ${origin})`);
+                this.colibriWsConnected = true;
+                
+                // Bağlantı kurulduğunda hemen constraints gönder
+                this.sendReceiverVideoConstraints();
+            });
+
+            this.colibriWs.on('message', (rawMsg) => {
+                try {
+                    const data = rawMsg.toString();
+                    const msg = JSON.parse(data);
+                    const cls = msg.colibriClass || 'unknown';
+                    
+                    // JVB mesajını mobile ilet (DominantSpeaker, EndpointMessage vb. için)
+                    this.socket.emit('colibri-message', { message: data });
+
+                    if (cls === 'ServerHello') {
+                        console.log('📡 JVB ServerHello aldı — ReceiverVideoConstraints tekrar gönderiliyor...');
+                        setTimeout(() => this.sendReceiverVideoConstraints(), 300);
+                    } else if (cls === 'DominantSpeakerEndpointChangeEvent') {
+                        console.log(`👑 Baskın Konuşmacı Değişti: ${msg.dominantSpeakerEndpoint}`);
+                    } else if (cls === 'EndpointConnectivityStatusChangeEvent') {
+                        console.log(`📡 JVB Endpoint ${msg.endpoint}: active=${msg.active}`);
+                    } else {
+                        // console.log(`📡 JVB Colibri mesajı (${cls}): ${data.substring(0, 100)}`);
+                    }
+                } catch (e) {
+                    // Binary mesaj veya parse edilemeyen
+                }
+            });
+
+            this.colibriWs.on('close', (code, reason) => {
+                console.log(`🔴 JVB Colibri WebSocket KAPANDI. Kod: ${code}, Sebep: ${reason || 'Belirtilmedi'}`);
+                this.colibriWsConnected = false;
+                
+                // Beklenmedik kapanmalarda tekrar dene
+                if (!this.isDisconnecting && this.colibriWsUrl) {
+                    console.log('🔄 Colibri WebSocket 5 saniye içinde tekrar bağlanmayı deneyecek...');
+                    setTimeout(() => this.connectColibriWebSocket(), 5000);
+                }
+            });
+
+            this.colibriWs.on('error', (err) => {
+                console.error('❌ JVB Colibri WebSocket Hata:', err.message);
+                this.colibriWsConnected = false;
+            });
+
+        } catch (e) {
+            console.error('❌ Colibri WebSocket başlatılamadı:', e.message);
+        }
     }
 
 
     // Mobil client DataChannel açtığında çağrılır
     onMobileDataChannelOpen() {
         console.log('✅ Mobil DataChannel açık bilgisi alındı. ReceiverVideoConstraints gönderiliyor...');
-        // Colibri WS varsa oradan, yoksa DataChannel üzerinden gönder (mobil'e relay ile)
-        if (this.colibriWs && this.colibriWsConnected) {
-            this.sendReceiverVideoConstraints();
-        } else {
-            // Mobil client'a ReceiverVideoConstraints'i DataChannel üzerinden göndermesini söyle
-            // sendReceiverVideoConstraints() fonksiyona girmesini sağla
-            this.sendReceiverVideoConstraints();
+        // Her zaman constraints gönder — hem Colibri WS hem DataChannel relay
+        this.sendReceiverVideoConstraints();
+
+        // DataChannel relay yolunu da dene (Colibri WS başarısız olabilir)
+        if (!this.colibriWs || !this.colibriWsConnected) {
+            console.log('📡 Colibri WS bağlı değil, DataChannel relay kullanılacak.');
         }
     }
 
@@ -1197,35 +1273,51 @@ class JitsiClient {
     }
 
     // JVB'ye ReceiverVideoConstraints gönder — video yönlendirmesi için ZORUNLU
-    sendReceiverVideoConstraints() {
-        const selected = Array.from(this.remoteSources);
+    sendReceiverVideoConstraints(isRetry = false) {
+        if (this.isDisconnecting) return;
+        const selectedSourceNames = Array.from(this.remoteSources).filter(src => !src.startsWith('jvb-'));
+        const selectedEndpointIds = Array.from(this.remoteEndpoints);
 
-        console.log(`📡 ReceiverVideoConstraints gönderiliyor. Kaynak sayısı: ${selected.length}`);
-        console.log(`🎯 Seçili Kaynaklar: ${selected.join(', ')}`);
+        console.log(`📡 ReceiverVideoConstraints gönderiliyor.`);
+        console.log(`   Source Names (${selectedSourceNames.length}): [${selectedSourceNames.join(', ')}]`);
+        console.log(`   Endpoint IDs (${selectedEndpointIds.length}): [${selectedEndpointIds.join(', ')}]`);
 
-        if (selected.length === 0) {
-            console.log('⚠️ Henüz remote kaynak (source) yok! Video gelmez.');
+        if (selectedSourceNames.length === 0 && selectedEndpointIds.length === 0) {
+            console.log('⚠️ Henüz remote kaynak (source/endpoint) yok! Video gelmez.');
         }
 
-        // JVB kendi sahte kaynaklarını gönderir ('jvb-a0', 'jvb-v0'), bunları kısıtlamalara dahil etmemeliyiz.
-        const realUsers = selected.filter(src => !src.startsWith('jvb-'));
+        // KRİTİK: JVB 2.x formatı — "constraints" field kullanılmalı ("sources" DEĞİL)
+        // Modern format: selectedSources + constraints (source name bazlı)
+        // Legacy format: selectedEndpoints + constraints (endpoint ID bazlı)
+        const constraints = {};
 
-        // Modern Jitsi formatı: Source Name'leri kullanır
-        const sources = {};
-        realUsers.forEach(src => {
-            sources[src] = { maxHeight: 720 };
+        // Modern: Source name bazlı constraints
+        selectedSourceNames.forEach(src => {
+            constraints[src] = { maxHeight: 720 };
         });
+
+        // Legacy: Endpoint ID bazlı constraints (source name yoksa)
+        if (selectedSourceNames.length === 0) {
+            selectedEndpointIds.forEach(ep => {
+                constraints[ep] = { maxHeight: 720 };
+            });
+        }
 
         const msg = JSON.stringify({
             colibriClass: 'ReceiverVideoConstraints',
             lastN: 20,
-            selectedSources: realUsers,
-            onStageSources: realUsers.length > 0 ? [realUsers[0]] : [],
-            defaultConstraints: { maxHeight: 720 }, // Varsayılan kalite
-            sources: sources
+            // Modern JVB: source name bazlı seçim
+            selectedSources: selectedSourceNames,
+            onStageSources: selectedSourceNames,
+            // Legacy JVB: endpoint ID bazlı seçim (eski versiyon uyumluluğu)
+            selectedEndpoints: selectedEndpointIds,
+            onStageEndpoints: selectedEndpointIds,
+            // KRİTİK: constraints field — JVB bunu bekler ("sources" DEĞİL)
+            constraints: constraints,
+            defaultConstraints: { maxHeight: 360 }
         });
 
-        // Gönderici için ideal kaliteyi belirten SenderVideoConstraints.
+        // Gönderici için ideal kaliteyi belirten SenderVideoConstraints
         const senderMsg = JSON.stringify({
             colibriClass: 'SenderVideoConstraints',
             videoConstraints: {
@@ -1233,14 +1325,38 @@ class JitsiClient {
             }
         });
 
-        if (this.colibriWs && this.colibriWsConnected) {
+        console.log(`📤 ReceiverVideoConstraints JSON: ${msg}`);
+
+        if (this.colibriWs && this.colibriWsConnected && this.colibriWs.readyState === WebSocket.OPEN) {
             this.colibriWs.send(msg);
             this.colibriWs.send(senderMsg);
-            console.log('✅ ReceiverVideoConstraints (Source Names) ve SenderVideoConstraints WS üzerinden GÖNDERİLDİ!');
+            console.log('✅ ReceiverVideoConstraints + SenderVideoConstraints Colibri WS üzerinden GÖNDERİLDİ!');
         } else {
-            console.log('⚠️ Colibri WS yok, mobil DataChannel üzerinden gönderiliyor...');
+            console.log('⚠️ Colibri WS bağlı değil, mobil DataChannel üzerinden gönderiliyor...');
+            
+            // Eğer URL varsa ve bağlı değilsek, tekrar bağlanmayı dene
+            if (this.colibriWsUrl && !this.isDisconnecting) {
+                console.log('🔄 Colibri WS bağlantısı eksik, yeniden bağlanılıyor...');
+                this.connectColibriWebSocket();
+            }
+
             this.socket.emit('send-via-datachannel', { message: msg });
             this.socket.emit('send-via-datachannel', { message: senderMsg });
+        }
+
+        // KRİTİK: Android için 2 saniye sonra tekrar gönder (İlk mesaj DataChannel tam açılmadan kaybolabilir)
+        if (!isRetry) {
+            // Var olan eski timeout'u temizle
+            if (this.constraintsRetryTimeout) {
+                clearTimeout(this.constraintsRetryTimeout);
+            }
+
+            this.constraintsRetryTimeout = setTimeout(() => {
+                this.constraintsRetryTimeout = null;
+                console.log('🔄 ReceiverVideoConstraints (Android Retry) gönderiliyor...');
+                // Parametreye true göndererek tekrar timeout kurmasını engelliyoruz!
+                this.sendReceiverVideoConstraints(true);
+            }, 2000);
         }
     }
 
@@ -1268,6 +1384,35 @@ class JitsiClient {
             }
             this.xmpp = null;
         }
+    }
+
+    // YARDIMCI: Colibri WebSocket URL'ini XML ağacında rekürsif olarak arar
+    _findWebSocket(element) {
+        if (!element || typeof element.getChildren !== 'function') return null;
+
+        // 1. Doğrudan 'web-socket' elementini kontrol et
+        const namespaces = [
+            'http://jitsi.org/protocol/colibri-ws',
+            'http://jitsi.org/protocols/colibri',
+            '' 
+        ];
+
+        for (const ns of namespaces) {
+            const ws = ns ? element.getChild('web-socket', ns) : element.getChild('web-socket');
+            if (ws && ws.attr('url')) return ws.attr('url');
+        }
+
+        // 2. Elementin kendisi 'web-socket' ise
+        if (element.getName() === 'web-socket' && element.attr('url')) {
+            return element.attr('url');
+        }
+
+        // 3. Çocuk elementlerde rekürsif ara
+        for (const child of element.getChildren()) {
+            const wsUrl = this._findWebSocket(child);
+            if (wsUrl) return wsUrl;
+        }
+        return null;
     }
 }
 

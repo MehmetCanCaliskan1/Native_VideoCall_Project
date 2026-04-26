@@ -2,6 +2,7 @@ package com.example.myapplication.webrtc
 
 import android.util.Log
 import com.example.myapplication.BuildConfig
+import org.json.JSONObject
 import org.webrtc.*
 import org.webrtc.RtpTransceiver
 
@@ -16,6 +17,10 @@ class WebRtcPeer(
     val peerConnection: PeerConnection
     private val pendingIceCandidates = mutableListOf<IceCandidate>()
     private var dataChannel: DataChannel? = null
+    // KRİTİK: Remote video track lifecycle yönetimi — renegotiation'da eski track'i sink'ten kaldırmak için
+    private var currentRemoteVideoTrack: VideoTrack? = null
+    // Çift createAnswer() çağrısını engelle
+    private var isCreatingAnswer = false
 
     companion object {
         private const val TAG = "PeerConnectionClient"
@@ -37,18 +42,14 @@ class WebRtcPeer(
                         .createIceServer()
                 )
            }
-            sdpSemantics = PeerConnection.SdpSemantics.PLAN_B
-            iceCandidatePoolSize = 2
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            iceCandidatePoolSize = 0
         }
 
         peerConnection = factory.createPeerConnection(rtcConfig, this)
             ?: throw IllegalStateException("PeerConnection creation failed")
 
-        // NOT: DataChannel'ı negotiated=false bırakıyoruz.
-        // JVB, SDP'deki m=application satırını görünce DataChannel'ı kendisi açacak
-        // ve onDataChannel() callback'i tetiklenecek. Orada ReceiverVideoConstraints göndereceğiz.
-        // negotiated=true, id=0 yaklaşımı JVB'nin beklediği id ile eşleşmiyordu.
-
+        // Local track'leri ekle
         localStream.audioTracks.firstOrNull()
             ?.let { peerConnection.addTrack(it, listOf("ARDAMS")) }
 
@@ -75,7 +76,44 @@ class WebRtcPeer(
                 }
             }
             override fun onMessage(buffer: DataChannel.Buffer) {
-                Log.d(TAG, "DataChannel [${dc.label()}] message received (size: ${buffer.data.remaining()})")
+                val size = buffer.data.remaining()
+                try {
+                    val bytes = ByteArray(size)
+                    buffer.data.get(bytes)
+                    val msgStr = String(bytes, Charsets.UTF_8)
+                    
+                    // JSON parse et ve önemli mesajları logla
+                    try {
+                        val json = JSONObject(msgStr)
+                        val colibriClass = json.optString("colibriClass", "")
+                        when (colibriClass) {
+                            "EndpointConnectivityStatusChangeEvent" -> {
+                                val endpoint = json.optString("endpoint", "?")
+                                val active = json.optBoolean("active", false)
+                                Log.i(TAG, "📡 JVB Endpoint status: $endpoint active=$active")
+                            }
+                            "DominantSpeakerEndpointChangeEvent" -> {
+                                Log.d(TAG, "📡 JVB DominantSpeaker değişti: ${json.optString("dominantSpeakerEndpoint")}")
+                            }
+                            "ServerHello" -> {
+                                Log.i(TAG, "📡 JVB ServerHello alındı — bridge-channel tamamen aktif!")
+                            }
+                            "SenderSourceConstraints" -> {
+                                Log.d(TAG, "📡 JVB SenderSourceConstraints: $msgStr")
+                            }
+                            "ForwardedSources" -> {
+                                Log.i(TAG, "📡 JVB ForwardedSources: $msgStr")
+                            }
+                            else -> {
+                                Log.d(TAG, "📡 JVB DataChannel mesajı ($colibriClass): ${msgStr.take(200)}")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.d(TAG, "DataChannel [${dc.label()}] text mesaj (non-JSON, size=$size): ${msgStr.take(100)}")
+                    }
+                } catch (e: Exception) {
+                    Log.d(TAG, "DataChannel [${dc.label()}] binary mesaj (size=$size)")
+                }
             }
         })
     }
@@ -150,24 +188,31 @@ class WebRtcPeer(
     }
 
     override fun onSetSuccess() {
-        Log.d(TAG, "SDP set success!")
+        Log.d(TAG, "SDP set success! signalingState=${peerConnection.signalingState()}")
         val remoteDesc = peerConnection.remoteDescription
         
-        // Eğer yeni set edilen SDP bir OFFER ise, artık Answer üretebiliriz (Async çözüm)
-        if (remoteDesc != null && remoteDesc.type == SessionDescription.Type.OFFER) {
+        // KRİTİK: onSetSuccess hem setRemoteDescription hem setLocalDescription için çağrılır.
+        // Answer oluşturma yalnızca HAVE_REMOTE_OFFER state'inde ve henüz createAnswer çağrılmadıysa yapılmalı.
+        if (peerConnection.signalingState() == PeerConnection.SignalingState.HAVE_REMOTE_OFFER && !isCreatingAnswer) {
             Log.d(TAG, "Remote OFFER başarıyla set edildi, Answer oluşturuluyor...")
-            // Local açıklama set edildikten SONRA bu tetiklenmemesi için 
-            // sadece localDescription null ise veya baştan oluşturuluyorsa çağrılır ama
-            // WebRTC'de createAnswer onSetSuccess içinde çağrılmalıdır.
-            if (peerConnection.localDescription == null) {
-                createAnswer()
-            } else if (peerConnection.signalingState() == PeerConnection.SignalingState.HAVE_REMOTE_OFFER) {
-                // Renegotiation (source-add) drumu
-                createAnswer()
+            isCreatingAnswer = true
+            createAnswer()
+        } else if (peerConnection.signalingState() == PeerConnection.SignalingState.STABLE && isCreatingAnswer) {
+            // setLocalDescription(answer) tamamlandı — flag'i sıfırla
+            Log.d(TAG, "Answer set edildi, sinyal STABLE durumda. isCreatingAnswer sıfırlanıyor.")
+            isCreatingAnswer = false
+
+            // KRİTİK: Transceiver direction kontrolü (Unified Plan)
+            // Bazı durumlarda JVB'den gelen media line'lar RECVONLY olarak kalabilir.
+            // Bunları SENDRECV veya RECVONLY (eğer biz gönderemiyorsak) olarak doğrulamalıyiz.
+            peerConnection.transceivers.forEach { t ->
+                val mid = t.mid ?: "unknown"
+                Log.d(TAG, "Transceiver [$mid] direction: ${t.direction}, current: ${t.currentDirection}")
             }
         }
 
         if (remoteDesc != null && pendingIceCandidates.isNotEmpty()) {
+            Log.d(TAG, "Sıraya alınan ${pendingIceCandidates.size} ICE candidate ekleniyor...")
             pendingIceCandidates.forEach { peerConnection.addIceCandidate(it) }
             pendingIceCandidates.clear()
         }
@@ -220,34 +265,57 @@ class WebRtcPeer(
         peerConnection.removeIceCandidates(candidates)
     }
 
-    // PLAN-B geriye dönük uyumluluk (bazı durumlarda hala çağrılabilir)
+    // PLAN-B geriye dönük uyumluluk — UNIFIED_PLAN modunda da tetiklenebilir!
+    // Çift bağlamayı önlemek için burada track ekleme YAPMIYORUZ.
+    // Remote track'ler yalnızca onTrack callback'i üzerinden işlenir.
     override fun onAddStream(stream: MediaStream) {
         val vCount = stream.videoTracks.size
         val aCount = stream.audioTracks.size
         Log.i(TAG, "📹 [onAddStream] REMOTE STREAM ALINDI! Video=$vCount, Audio=$aCount")
-        
-        if (vCount > 0) {
-            Log.i(TAG, "✅ [onAddStream] İlk video track ID: ${stream.videoTracks[0].id()}")
-        }
-        listener.onAddRemoteStream(stream)
+        Log.i(TAG, "ℹ️ [onAddStream] UNIFIED_PLAN modunda onTrack kullanılıyor, burada sink eklenmeyecek.")
+        // KRİTİK: listener.onAddRemoteStream ÇAĞRILMIYOR — çift binding sorununu önler
+        // Remote video yalnızca onTrack() callback'i üzerinden UI'ya bağlanır
     }
 
     override fun onRemoveStream(stream: MediaStream) {
         listener.onRemoveRemoteStream()
     }
 
-    // KRİTİK: UNIFIED_PLAN modunda remote track'ler onTrack ile gelir, onAddStream ÇAĞRILMAZ!
+    // KRİTİK: UNIFIED_PLAN modunda remote track'ler SADECE onTrack ile gelir!
     override fun onTrack(transceiver: RtpTransceiver) {
         try {
-            val track = transceiver.receiver?.track() ?: return
+            val track = transceiver.receiver?.track() ?: run {
+                Log.w(TAG, "⚠️ [onTrack] receiver.track() null döndü!")
+                return
+            }
             val mid = transceiver.mid ?: "unknown"
-            Log.i(TAG, "📹 [onTrack] ALINDI: kind=${track.kind()}, id=${track.id()}, mid=$mid")
+            val direction = transceiver.direction
+            Log.i(TAG, "📹 [onTrack] ALINDI: kind=${track.kind()}, id=${track.id()}, mid=$mid, direction=$direction, enabled=${track.enabled()}")
 
-            if (track.kind() == MediaStreamTrack.VIDEO_TRACK_KIND) {
-                val videoTrack = track as VideoTrack
-                Log.i(TAG, "✅ [onTrack] Remote VIDEO track bulundu, UI'ya iletiliyor...")
-                // Unified Plan'de bazen UI'ın yenilenmesi için ana thread'de çağrılması gerekebilir
-                listener.onAddRemoteVideoTrack(videoTrack)
+            // Track'in enabled olduğundan emin ol
+            track.setEnabled(true)
+
+            when (track.kind()) {
+                MediaStreamTrack.VIDEO_TRACK_KIND -> {
+                    val videoTrack = track as VideoTrack
+                    Log.i(TAG, "✅ [onTrack] Remote VIDEO track bulundu (id=${videoTrack.id()}, mid=$mid). Enabled=${videoTrack.enabled()}, State=${videoTrack.state()}")
+
+                    // KRİTİK: Eski remote video track'i kaldır, yenisini kaydet
+                    val oldTrack = currentRemoteVideoTrack
+                    if (oldTrack != null && oldTrack != videoTrack) {
+                        Log.i(TAG, "🔄 [onTrack] Eski remote video track kaldırılıyor (id=${oldTrack.id()})")
+                        // Eski track'in sink'i RoomActivity tarafından kaldırılacak
+                    }
+                    currentRemoteVideoTrack = videoTrack
+                    listener.onAddRemoteVideoTrack(videoTrack)
+                }
+                MediaStreamTrack.AUDIO_TRACK_KIND -> {
+                    Log.i(TAG, "🔊 [onTrack] Remote AUDIO track bulundu (id=${track.id()}, mid=$mid). Audio otomatik çalacak.")
+                    // Audio track otomatik olarak çalar, ekstra işlem gerekmez
+                }
+                else -> {
+                    Log.w(TAG, "⚠️ [onTrack] Bilinmeyen track tipi: ${track.kind()}, mid=$mid")
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "❌ onTrack işleme hatası", e)

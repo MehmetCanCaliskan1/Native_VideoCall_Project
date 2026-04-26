@@ -1,0 +1,2 @@
+Jitsi Gateway YÖNTEM 1 (Aracı Sunucu) 5006 portunda çalışıyor.
+Mobil uygulamanızla bu sunucuya HTTP üzerinden Socket.io ile bağlanın.

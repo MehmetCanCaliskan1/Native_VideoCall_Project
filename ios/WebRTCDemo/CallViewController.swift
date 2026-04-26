@@ -8,13 +8,6 @@ let SERVER_URL = "https://lithophytic-nonfilamentous-myrta.ngrok-free.dev"
 class CallViewController: UIViewController, WebRTCClientDelegate {
     var targetSocketId: String?
     var isCurrentUserHost: Bool = false
-    func didReceiveMessage(message: String) {
-        
-    }
-    
-    func onDataChannelMessage(message: String) {
-        
-    }
     //bekleme
     private var isBackCameraActive: Bool = false
     private let waitingOverlay = UIView()
@@ -341,6 +334,18 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
             DispatchQueue.main.async {
                 self?.waitingOverlay.isHidden = false
                 self?.statusLabel.text = "Waiting for Host..."
+            }
+        }
+        
+        // KRİTİK: Gateway'den gelen DataChannel mesajlarını JVB'ye ilet
+        // Bu, ReceiverVideoConstraints'in JVB'ye ulaşması için ZORUNLU
+        socket.on("send-via-datachannel") { [weak self] data, ack in
+            guard let self = self else { return }
+            if let payload = data as? [[String: Any]],
+               let firstArg = payload.first,
+               let message = firstArg["message"] as? String {
+                print("📡 Gateway'den 'send-via-datachannel' alındı, JVB'ye iletiliyor...")
+                self.webRTCClient?.sendDataChannelMessage(message)
             }
         }
     }
@@ -928,22 +933,34 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
         socket.emit("webrtc-\(type)", payload)
     }
 
-    private func sendCandidate(iceCandidate: RTCIceCandidate) {
-        guard let targetId = targetSocketId else { return }
-        
-        let candidate: [String: Any] = [
-            "candidate": iceCandidate.sdp,
-            "sdpMid": iceCandidate.sdpMid ?? "",
-            "sdpMLineIndex": iceCandidate.sdpMLineIndex
-        ]
-        
-        let payload: [String: Any] = [
-            "to": targetId, // Tırnak olmamalı
-            "candidate": candidate
-        ]
-        
-        socket.emit("webrtc-ice", payload)
+   private func sendCandidate(iceCandidate: RTCIceCandidate) {
+    guard let targetId = targetSocketId else { return }
+    
+    // ⚠️ GATEWAY HACK: Jitsi XMPP, 'audio'/'video' yerine '0'/'1' bekliyor.
+    // Giden Candidate'in sdpMid değerini Jitsi'nin diline çeviriyoruz:
+    var mappedMid = iceCandidate.sdpMid ?? ""
+    if mappedMid == "audio" {
+        mappedMid = "1" // Jitsi'de genelde audio 1'dir
+    } else if mappedMid == "video" {
+        mappedMid = "0" // Jitsi'de genelde video 0'dır
+    } else if mappedMid == "data" {
+        mappedMid = "2" // DataChannel
     }
+    
+    // Jitsi bazen sdpMLineIndex'e göre de eşleştirme yapar, o yüzden index'i de garantiye alıyoruz
+    let candidate: [String: Any] = [
+        "candidate": iceCandidate.sdp,
+        "sdpMid": mappedMid, // iOS'un ürettiğini değil, çevirdiğimizi gönderiyoruz
+        "sdpMLineIndex": iceCandidate.sdpMLineIndex
+    ]
+    
+    let payload: [String: Any] = [
+        "to": targetId,
+        "candidate": candidate
+    ]
+    
+    socket.emit("webrtc-ice", payload)
+}
     func showToast(message: String, duration: TimeInterval = 3.0) {
         let toastLabel = UILabel()
         toastLabel.text = message
@@ -1018,5 +1035,36 @@ extension CallViewController {
     }
     
     func onPeersConnectionStatusChange(connected: Bool) {
+    }
+    
+    // KRİTİK: UNIFIED_PLAN modunda remote video track geldiğinde çağrılır
+    func didReceiveRemoteVideoTrack(videoTrack: RTCVideoTrack) {
+    print("📹 [CallViewController] Remote video track alındı (id=\(videoTrack.trackId))")
+    
+    DispatchQueue.main.async {
+        self.waitingOverlay.isHidden = true
+        self.remoteVideoContainer.isHidden = false
+        
+        // ⚠️ ZORLAMA: Metal View'ın frame'inin güncellendiğinden emin ol
+        self.remoteVideoContainer.layoutIfNeeded()
+        
+        // Video katmanını diğer UI elemanlarının altında tut ama ekranda göster
+        self.view.sendSubviewToBack(self.remoteVideoContainer)
+        self.gradientOverlayTop.layer.zPosition = 1
+        self.gradientOverlayBottom.layer.zPosition = 1
+        self.bottomControlsContainer.layer.zPosition = 2
+    }
+}
+    
+    // KRİTİK: DataChannel açıldığında Gateway'e bildir
+    // Gateway bu bildirimi alınca ReceiverVideoConstraints gönderir → JVB video forward eder
+    func didDataChannelOpen() {
+        print("📡 [CallViewController] DataChannel açıldı! Gateway'e bildiriliyor...")
+        socket.emit("datachannel-open", [String: Any]())
+    }
+    
+    func didReceiveDataChannelMessage(message: String) {
+        // JVB'den gelen DataChannel mesajları burada işlenebilir
+        // Şimdilik loglama yeterli
     }
 }
