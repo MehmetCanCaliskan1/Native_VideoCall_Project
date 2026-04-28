@@ -58,10 +58,13 @@ class WebRtcPeer(
 
         // KRİTİK: DataChannel'ı JVB'nin açmasını beklemek yerine kendimiz açıyoruz.
         // Label: "bridge-channel" (Jitsi standardı)
-        val dcInit = DataChannel.Init()
+        val dcInit = DataChannel.Init().apply {
+            id = 0
+            negotiated = false
+        }
         this.dataChannel = peerConnection.createDataChannel("bridge-channel", dcInit)
         setupDataChannel(this.dataChannel!!)
-        Log.d(TAG, "Proaktif bridge-channel oluşturuldu.")
+        Log.d(TAG, "Proaktif bridge-channel oluşturuldu (ID: 0).")
 
         listener.onStatusChanged("CONNECTING")
     }
@@ -325,10 +328,21 @@ class WebRtcPeer(
     private val dcMessageQueue = mutableListOf<String>()
 
     private fun onBridgeChannelOpen() {
-        Log.i(TAG, "📡 bridge-channel AÇILDI. Bekleyen mesajlar varsa gönderiliyor...")
+        Log.i(TAG, "📡 bridge-channel AÇILDI. ClientHello ve bekleyen mesajlar gönderiliyor...")
+        
+        // 1. ClientHello gönder (JVB'nin ServerHello dönmesi ve kanalı doğrulaması için kritik)
+        try {
+            val hello = JSONObject().apply {
+                put("colibriClass", "ClientHello")
+            }
+            actuallySendMessage(hello.toString())
+        } catch (e: Exception) {
+            Log.e(TAG, "ClientHello oluşturma hatası", e)
+        }
+
         signalingHandler.notifyDataChannelOpen()
 
-        // Bekleyen mesajları gönder
+        // Bekleyen mesajları (ReceiverVideoConstraints vb.) gönder
         synchronized(dcMessageQueue) {
             val iterator = dcMessageQueue.iterator()
             while (iterator.hasNext()) {

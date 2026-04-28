@@ -14,6 +14,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraMetadata
 import android.os.Build
+
 class PeerConnectionClient(
     private val context: Context,
     private val roomId: String,
@@ -149,7 +150,9 @@ class PeerConnectionClient(
         }
 
         return false
-    }  companion object {
+    } 
+    
+    companion object {
         private const val TAG = "PeerConnectionClient"
     }
 
@@ -177,23 +180,27 @@ class PeerConnectionClient(
     // initialize
 
     private fun initWebRtc() {
-        PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(context)
-                .createInitializationOptions()
-        )
+        // 1. KESİNLİKLE NATIVE C++ KÜTÜPHANESİNİ YÜKLE VE BAŞLAT
+        // context.applicationContext kullanmak memory leak ve native thread hatalarını önler.
+        val initializationOptions = PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+            .setEnableInternalTracer(true)
+            .setFieldTrials("WebRTC-H264HighProfile/Enabled/") // H264 High Profile zorlaması
+            .createInitializationOptions()
+            
+        PeerConnectionFactory.initialize(initializationOptions)
 
+        // 2. NATIVE KÜTÜPHANE YÜKLENDİKTEN SONRA ENCODER/DECODER OLUŞTURULABİLİR
+        val videoEncoderFactory = DefaultVideoEncoderFactory(rootEglBase.eglBaseContext, true, true)
+        val videoDecoderFactory = DefaultVideoDecoderFactory(rootEglBase.eglBaseContext)
+
+        // 3. FACTORY'Yİ GÜVENLE BUILD ET
         factory = PeerConnectionFactory.builder()
-            .setVideoEncoderFactory(
-                DefaultVideoEncoderFactory(rootEglBase.eglBaseContext, true, true)
-            )
-            .setVideoDecoderFactory(
-                DefaultVideoDecoderFactory(rootEglBase.eglBaseContext)
-            )
+            .setVideoEncoderFactory(videoEncoderFactory)
+            .setVideoDecoderFactory(videoDecoderFactory)
             .createPeerConnectionFactory()
 
         pcConstraints.mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
         pcConstraints.mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
-
     }
 
     private fun initSignaling(host: String, username: String) {
@@ -277,7 +284,7 @@ class PeerConnectionClient(
         socket.disconnect()
     }
 
-    /*  PEER  */
+    /* PEER  */
 
     private fun createPeer(): WebRtcPeer {
         peer = WebRtcPeer(
@@ -338,7 +345,6 @@ class PeerConnectionClient(
         throw RuntimeException("No camera found")
     }
 
-
 }
 
 private fun VideoCapturer.stopCaptureSafely() {
@@ -348,6 +354,3 @@ private fun VideoCapturer.stopCaptureSafely() {
         Log.e("PeerConnectionClient", "stopCapture error", e)
     }
 }
-
-
-

@@ -1165,7 +1165,7 @@ class JitsiClient {
 
         // Eski bağlantıyı temizle
         if (this.colibriWs) {
-            try { this.colibriWs.close(); } catch (e) {}
+            try { this.colibriWs.close(); } catch (e) { }
             this.colibriWs = null;
         }
 
@@ -1174,7 +1174,7 @@ class JitsiClient {
         try {
             // KRİTİK: meet.jit.si ve diğer Jitsi instance'ları Origin kontrolü yapar!
             const origin = `https://${this.domain}`;
-            
+
             this.colibriWs = new WebSocket(this.colibriWsUrl, {
                 headers: {
                     'Origin': origin,
@@ -1185,7 +1185,7 @@ class JitsiClient {
             this.colibriWs.on('open', () => {
                 console.log(`✅ JVB Colibri WebSocket BAĞLANDI! (Origin: ${origin})`);
                 this.colibriWsConnected = true;
-                
+
                 // Bağlantı kurulduğunda hemen constraints gönder
                 this.sendReceiverVideoConstraints();
             });
@@ -1195,7 +1195,7 @@ class JitsiClient {
                     const data = rawMsg.toString();
                     const msg = JSON.parse(data);
                     const cls = msg.colibriClass || 'unknown';
-                    
+
                     // JVB mesajını mobile ilet (DominantSpeaker, EndpointMessage vb. için)
                     this.socket.emit('colibri-message', { message: data });
 
@@ -1217,7 +1217,7 @@ class JitsiClient {
             this.colibriWs.on('close', (code, reason) => {
                 console.log(`🔴 JVB Colibri WebSocket KAPANDI. Kod: ${code}, Sebep: ${reason || 'Belirtilmedi'}`);
                 this.colibriWsConnected = false;
-                
+
                 // Beklenmedik kapanmalarda tekrar dene
                 if (!this.isDisconnecting && this.colibriWsUrl) {
                     console.log('🔄 Colibri WebSocket 5 saniye içinde tekrar bağlanmayı deneyecek...');
@@ -1285,37 +1285,34 @@ class JitsiClient {
         if (selectedSourceNames.length === 0 && selectedEndpointIds.length === 0) {
             console.log('⚠️ Henüz remote kaynak (source/endpoint) yok! Video gelmez.');
         }
-
-        // KRİTİK: JVB 2.x formatı — "constraints" field kullanılmalı ("sources" DEĞİL)
-        // Modern format: selectedSources + constraints (source name bazlı)
-        // Legacy format: selectedEndpoints + constraints (endpoint ID bazlı)
         const constraints = {};
+        const msgObj = {
+            colibriClass: 'ReceiverVideoConstraints',
+            lastN: 20,
+            defaultConstraints: { maxHeight: 360 }
+        };
 
-        // Modern: Source name bazlı constraints
-        selectedSourceNames.forEach(src => {
-            constraints[src] = { maxHeight: 720 };
-        });
-
-        // Legacy: Endpoint ID bazlı constraints (source name yoksa)
-        if (selectedSourceNames.length === 0) {
+        // KRİTİK DEĞİŞİKLİK: İkisini aynı anda yollamıyoruz.
+        // Source Name varsa SADECE modern formatı kullan, yoksa legacy formata düş.
+        if (selectedSourceNames.length > 0) {
+            // Modern JVB (v2) Formatı
+            selectedSourceNames.forEach(src => {
+                constraints[src] = { maxHeight: 720 };
+            });
+            msgObj.selectedSources = selectedSourceNames;
+            msgObj.onStageSources = selectedSourceNames;
+        } else {
+            // Legacy JVB Formatı
             selectedEndpointIds.forEach(ep => {
                 constraints[ep] = { maxHeight: 720 };
             });
+            msgObj.selectedEndpoints = selectedEndpointIds;
+            msgObj.onStageEndpoints = selectedEndpointIds;
         }
 
-        const msg = JSON.stringify({
-            colibriClass: 'ReceiverVideoConstraints',
-            lastN: 20,
-            // Modern JVB: source name bazlı seçim
-            selectedSources: selectedSourceNames,
-            onStageSources: selectedSourceNames,
-            // Legacy JVB: endpoint ID bazlı seçim (eski versiyon uyumluluğu)
-            selectedEndpoints: selectedEndpointIds,
-            onStageEndpoints: selectedEndpointIds,
-            // KRİTİK: constraints field — JVB bunu bekler ("sources" DEĞİL)
-            constraints: constraints,
-            defaultConstraints: { maxHeight: 360 }
-        });
+        // Constraints objesini ana mesaja ekle
+        msgObj.constraints = constraints;
+        const msg = JSON.stringify(msgObj);
 
         // Gönderici için ideal kaliteyi belirten SenderVideoConstraints
         const senderMsg = JSON.stringify({
@@ -1333,7 +1330,7 @@ class JitsiClient {
             console.log('✅ ReceiverVideoConstraints + SenderVideoConstraints Colibri WS üzerinden GÖNDERİLDİ!');
         } else {
             console.log('⚠️ Colibri WS bağlı değil, mobil DataChannel üzerinden gönderiliyor...');
-            
+
             // Eğer URL varsa ve bağlı değilsek, tekrar bağlanmayı dene
             if (this.colibriWsUrl && !this.isDisconnecting) {
                 console.log('🔄 Colibri WS bağlantısı eksik, yeniden bağlanılıyor...');
@@ -1394,7 +1391,7 @@ class JitsiClient {
         const namespaces = [
             'http://jitsi.org/protocol/colibri-ws',
             'http://jitsi.org/protocols/colibri',
-            '' 
+            ''
         ];
 
         for (const ns of namespaces) {
