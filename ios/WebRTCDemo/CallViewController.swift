@@ -936,21 +936,12 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
    private func sendCandidate(iceCandidate: RTCIceCandidate) {
     guard let targetId = targetSocketId else { return }
     
-    // ⚠️ GATEWAY HACK: Jitsi XMPP, 'audio'/'video' yerine '0'/'1' bekliyor.
-    // Giden Candidate'in sdpMid değerini Jitsi'nin diline çeviriyoruz:
-    var mappedMid = iceCandidate.sdpMid ?? ""
-    if mappedMid == "audio" {
-        mappedMid = "1" // Jitsi'de genelde audio 1'dir
-    } else if mappedMid == "video" {
-        mappedMid = "0" // Jitsi'de genelde video 0'dır
-    } else if mappedMid == "data" {
-        mappedMid = "2" // DataChannel
-    }
-    
-    // Jitsi bazen sdpMLineIndex'e göre de eşleştirme yapar, o yüzden index'i de garantiye alıyoruz
+    // KRİTİK: sdpMid'i olduğu gibi gönder — Gateway kendi midToContentName tablosundan doğru eşlemeyi yapar
+    // Önceden burada yanlış mapping yapılıyordu (audio→1, video→0) ve bu ICE candidate'lerin
+    // yanlış m-line'a eşlenmesine neden oluyordu.
     let candidate: [String: Any] = [
         "candidate": iceCandidate.sdp,
-        "sdpMid": mappedMid, // iOS'un ürettiğini değil, çevirdiğimizi gönderiyoruz
+        "sdpMid": iceCandidate.sdpMid ?? "",
         "sdpMLineIndex": iceCandidate.sdpMLineIndex
     ]
     

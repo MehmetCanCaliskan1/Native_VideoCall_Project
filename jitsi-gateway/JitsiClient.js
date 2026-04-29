@@ -34,6 +34,8 @@ class JitsiClient {
         this.lastJingleOfferNode = null; // Son Jingle offer node'unu sakla (renegotiation için)
         this.sdpSessionVersion = 0; // KRİTİK: SDP Session Version her offer için artmalı
         this.isRenegotiation = false; // Renegotiation durumunu takip et
+        this.sourceAddDebounceTimer = null; // source-add debounce timer
+        this.hasMucJoined = false; // MUC'a katılıp katılmadığımız
         // KRİTİK: Jitsi content name ↔ SDP mid eşleme tablosu
         // Jitsi 'audio', 'video' kullanır ama native client '0', '1' kullanır
         this.contentNameToMid = {}; // { 'audio': '0', 'video': '1' }
@@ -102,8 +104,12 @@ class JitsiClient {
             console.log(`XMPP'ye Bağlanıldı 🟢 Kendim: ${this.boundJid}`);
             this.socket.emit('gateway-status', { status: 'XMPP Connected' });
 
-            // KRİTİK: Her bağlantıda odaya tekrar katıl. 
-            // Eğer bağlantı kopup (resumption failed) tekrar sağlanırsa bu satır hayati önem taşır.
+            // KRİTİK: Reconnect durumunda tekrar MUC'a katılmayı engelle
+            // Aksi halde Jitsi tarafında duplike katılımcı oluşur
+            if (this.hasMucJoined) {
+                console.log('⚠️ MUC zaten katılındı, tekrar joinMuc() atlanıyor (reconnect).');
+                return;
+            }
             this.joinMuc();
         });
 
@@ -112,6 +118,7 @@ class JitsiClient {
 
     joinMuc() {
         console.log(`Odaya Katılınıyor MUC: ${this.mucRoomJid}`);
+        this.hasMucJoined = true;
 
         // Başlangıçta kaynak bilgilerini bildiriyoruz (boş SourceInfo host'un kamerasini bloklar)
         const initialSourceInfo = {};
@@ -407,33 +414,40 @@ class JitsiClient {
                 acknowledgeIq();
 
                 // KRİTİK: source-add/remove sonrası ReceiverVideoConstraints TEKRAR gönderilmeli!
-                // JVB, yeni katılımcının video'sunu forward etmek için güncellenen constraints'i bilmelidir.
                 setTimeout(() => {
                     console.log(`🔄 ${action} sonrası ReceiverVideoConstraints yeniden gönderiliyor...`);
                     this.sendReceiverVideoConstraints();
                 }, 500);
 
                 // KRİTİK: source-add/remove geldiğinde mevcut Jingle offer'ı güncelle ve yeni SDP oluştur
+                // DEBOUNCE: Hızlı art arda gelen source-add'leri birleştir (500ms)
                 if (this.lastJingleOfferNode) {
                     this.mergeSourceUpdate(jingleNode, action);
 
-                    // Güncellenmiş Jingle offer'dan yeni SDP oluştur
-                    const updatedSdp = this.convertJingleOfferToSdp(this.lastJingleOfferNode);
-                    this.isRenegotiation = true;
+                    // Debounce: Birden fazla source-add art arda gelirse sadece sonuncusu için SDP oluştur
+                    if (this.sourceAddDebounceTimer) {
+                        clearTimeout(this.sourceAddDebounceTimer);
+                    }
+                    this.sourceAddDebounceTimer = setTimeout(() => {
+                        this.sourceAddDebounceTimer = null;
+                        // Güncellenmiş Jingle offer'dan yeni SDP oluştur
+                        const updatedSdp = this.convertJingleOfferToSdp(this.lastJingleOfferNode);
+                        this.isRenegotiation = true;
 
-                    console.log(`=== ${action.toUpperCase()} SONRASI YENİ SDP OFFER (TAM) ===`);
-                    console.log(updatedSdp);
-                    console.log('=== SDP OFFER SONU ===');
+                        console.log(`=== ${action.toUpperCase()} SONRASI YENİ SDP OFFER ===`);
+                        console.log(updatedSdp.substring(0, 500) + '...');
+                        console.log('=== SDP OFFER SONU ===');
 
-                    // Mobile client'a yeni offer gönder (renegotiation)
-                    this.socket.emit('webrtc-offer', {
-                        from: 'jitsi-server',
-                        offer: {
-                            type: 'offer',
-                            sdp: updatedSdp
-                        },
-                        isRenegotiation: true
-                    });
+                        // Mobile client'a yeni offer gönder (renegotiation)
+                        this.socket.emit('webrtc-offer', {
+                            from: 'jitsi-server',
+                            offer: {
+                                type: 'offer',
+                                sdp: updatedSdp
+                            },
+                            isRenegotiation: true
+                        });
+                    }, 800);
                 } else {
                     console.log('⚠️ lastJingleOfferNode bulunamadı, source-add renegotiation yapılamıyor');
                 }
@@ -1089,69 +1103,17 @@ class JitsiClient {
     }
 
     // Renegotiation sırasında gelen answer'ı işle
-    // KRİTİK: Native client'ın yeni SDP'sindeki ICE/DTLS bilgilerini Jitsi'ye transport-info olarak gönder
-    // Bu sayede JVB, yeni track'lerin kabul edildiğini bilir ve medya akışını başlatır
+    // KRİTİK: source-add renegotiation'da Jitsi'ye transport-info göndermiyoruz!
+    // Çünkü ICE/DTLS zaten session-accept'te kuruldu ve BUNDLE altında tek bağlantı var.
+    // Tekrar transport-info göndermek Jitsi tarafında duplike endpoint/katılımcı oluşmasına neden olur.
     sendJingleAnswerForRenegotiation(standardSdpString) {
-        console.log('Renegotiation answer alındı, Jitsi\'ye transport-info gönderiliyor...');
+        console.log('✅ Renegotiation answer alındı. ICE zaten kurulu, transport-info GÖNDERİLMİYOR.');
         this.isRenegotiation = false;
 
-        try {
-            const sdpObj = sdpTransform.parse(standardSdpString);
-            console.log(`Renegotiation SDP: ${sdpObj.media ? sdpObj.media.length : 0} media line`);
-
-            // Her media line için native client'ın ICE credentials'ını JVB'ye bildir
-            if (sdpObj.media && this.jicofoJid && this.jingleSessionId) {
-                sdpObj.media.forEach((m, index) => {
-                    const jitsiContentName = this.midToContentName[m.mid] || this.midToContentName[m.type] || m.mid;
-
-                    const ufrag = m.iceUfrag || sdpObj.iceUfrag;
-                    const pwd = m.icePwd || sdpObj.icePwd;
-
-                    if (!ufrag || !pwd) {
-                        console.log(`⚠️ Renegotiation: ${jitsiContentName} için ICE credentials bulunamadı, atlanıyor`);
-                        return;
-                    }
-
-                    const transport = xml('transport', {
-                        xmlns: 'urn:xmpp:jingle:transports:ice-udp:1',
-                        ufrag: ufrag,
-                        pwd: pwd
-                    });
-
-                    // DTLS fingerprint ekle
-                    const fp = m.fingerprint;
-                    const setup = m.setup || 'active';
-                    if (fp) {
-                        transport.append(xml('fingerprint', {
-                            xmlns: 'urn:xmpp:jingle:apps:dtls:0',
-                            hash: fp.type,
-                            setup: setup
-                        }, fp.hash));
-                    }
-
-                    const jingle = xml('jingle', {
-                        xmlns: 'urn:xmpp:jingle:1',
-                        action: 'transport-info',
-                        sid: this.jingleSessionId,
-                        initiator: this.jicofoJid,
-                        responder: this.jingleResponderJid || this.myJid
-                    },
-                        xml('content', { name: jitsiContentName, creator: 'initiator' }, transport)
-                    );
-
-                    const iq = xml('iq', {
-                        to: this.jicofoJid,
-                        type: 'set',
-                        id: `renego-ti-${uuidv4().substring(0, 8)}`
-                    }, jingle);
-
-                    this.xmpp.send(iq);
-                    console.log(`✅ Renegotiation transport-info gönderildi: ${jitsiContentName} (ufrag=${ufrag})`);
-                });
-            }
-        } catch (error) {
-            console.error('Renegotiation answer işleme hatası:', error);
-        }
+        // Sadece ReceiverVideoConstraints'i güncelle — JVB'nin yeni kaynakları forward etmesi için yeterli
+        setTimeout(() => {
+            this.sendReceiverVideoConstraints();
+        }, 300);
     }
 
     // Colibri WebSocket bağlantısı — JVB'ye ReceiverVideoConstraints göndermek için
@@ -1186,8 +1148,16 @@ class JitsiClient {
                 console.log(`✅ JVB Colibri WebSocket BAĞLANDI! (Origin: ${origin})`);
                 this.colibriWsConnected = true;
 
+                // KRİTİK: ClientHello gönder — JVB'nin WebSocket bağlantısını tanıması için zorunlu
+                try {
+                    this.colibriWs.send(JSON.stringify({ colibriClass: 'ClientHello' }));
+                    console.log('📤 Colibri WS → ClientHello gönderildi');
+                } catch (e) {
+                    console.error('ClientHello gönderilemedi:', e.message);
+                }
+
                 // Bağlantı kurulduğunda hemen constraints gönder
-                this.sendReceiverVideoConstraints();
+                setTimeout(() => this.sendReceiverVideoConstraints(), 500);
             });
 
             this.colibriWs.on('message', (rawMsg) => {

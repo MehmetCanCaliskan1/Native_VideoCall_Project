@@ -484,18 +484,17 @@ extension WebRTCClient {
     private func onBridgeChannelOpen() {
         print("📡 bridge-channel AÇILDI! JVB'ye istek gönderiliyor...")
     
-    // JVB'ye "Bana tüm katılımcıların görüntüsünü en fazla 720p olarak gönder" diyoruz
-    // Daha genel bir istek: "Kim varsa bana en yüksek kalitede gönder"
-let simpleConstraints = """
-{
-    "colibriClass": "ReceiverVideoConstraints",
-    "lastN": 20,
-    "selectedEndpoints": [], 
-    "defaultConstraints": { "maxHeight": 720 }
-}
-
-"""
-self.sendDataChannelMessage(simpleConstraints)
+    // 1. ClientHello gönder (JVB'nin ServerHello dönmesi ve kanalı doğrulaması için kritik)
+    let clientHello = """
+    {"colibriClass": "ClientHello"}
+    """
+    self.actuallySendDCMessage(clientHello)
+    
+    // 2. ReceiverVideoConstraints - JVB'ye "bana video gönder" diyoruz
+    let simpleConstraints = """
+    {"colibriClass": "ReceiverVideoConstraints", "lastN": 20, "defaultConstraints": {"maxHeight": 720}}
+    """
+    self.sendDataChannelMessage(simpleConstraints)
         // Bekleyen mesajları gönder
         for msg in dcMessageQueue {
             actuallySendDCMessage(msg)
