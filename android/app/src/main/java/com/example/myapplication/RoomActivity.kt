@@ -289,46 +289,7 @@ class RoomActivity : AppCompatActivity(), RtcListener {
                 localViewContainer.layoutParams = params
             }
         }, 1F)
-
-        remoteView.addFrameListener({ bitmap ->
-            // this will give exact size which remote peer will see
-            Log.d(TAG, "remoteView size: ${bitmap.width} ${bitmap.height}")
-
-            // KRİTİK: İlk frame geldiğinde overlay'i kesin olarak gizle (onAddRemoteVideoTrack'te kaçırılmış olabilir)
-            if (waitingOverlay.visibility == View.VISIBLE) {
-                runOnUiThread {
-                    Log.i(TAG, "📹 [remoteView] İlk frame alındı! Overlay gizleniyor.")
-                    waitingOverlay.visibility = View.GONE
-                }
-            }
-
-            val screenWidth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                windowManager.currentWindowMetrics.bounds.width()
-            } else {
-                @Suppress("DEPRECATION")
-                val displaySize = Point()
-                @Suppress("DEPRECATION")
-                windowManager.defaultDisplay.getSize(displaySize)
-                displaySize.x
-            }
-
-            // Calculate the remote view height based on aspect ratio
-            // Width = screen width, height calculated from aspect ratio
-            val remoteAspectRatio = bitmap.height.toFloat() / bitmap.width.toFloat()
-            val newRemoteHeight = (screenWidth * remoteAspectRatio).toInt()
-
-            // Update the layout parameters for remoteView
-            val remoteParams = remoteView.layoutParams as FrameLayout.LayoutParams
-            remoteParams.width = FrameLayout.LayoutParams.MATCH_PARENT
-            remoteParams.height = newRemoteHeight
-            remoteParams.gravity = Gravity.CENTER
-
-            runOnUiThread {
-                remoteView.layoutParams = remoteParams
-            }
-        }, 1F)
     }
-
     @SuppressLint("ClickableViewAccessibility")
     private fun setupDraggableView(view: FrameLayout) {
         view.setOnTouchListener { v, event ->
