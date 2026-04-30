@@ -1,0 +1,3 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- SDK kendisi izin talep etmez, bunları app katmanı bildirir -->
+</manifest>

@@ -20,18 +20,19 @@ import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import com.example.myapplication.webrtc.PeerConnectionClient
-import com.example.myapplication.webrtc.RtcListener
+import com.example.jitsisdk.ConnectionStatus
+import com.example.jitsisdk.NativeVideoCallDelegate
+import com.example.jitsisdk.NativeVideoCallSDK
+import com.example.jitsisdk.SDKConfig
 import com.google.android.material.bottomsheet.BottomSheetDialog
-import org.webrtc.DataChannel
 import org.webrtc.EglBase
 import org.webrtc.MediaStream
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
 import androidx.core.graphics.toColorInt
-import java.lang.ref.WeakReference
-import androidx.appcompat.app.AlertDialog
-class RoomActivity : AppCompatActivity(), RtcListener {
+
+class RoomActivity : AppCompatActivity(), NativeVideoCallDelegate {
     private var isFlashOn = false
     companion object {
         private val TAG = RoomActivity::class.java.canonicalName
@@ -42,21 +43,19 @@ class RoomActivity : AppCompatActivity(), RtcListener {
 
         @JvmStatic
         var mediaProjectionPermissionResultData: Intent? = null
-
-        // WeakReference to avoid memory leak while allowing ScreenCaptureService access
-        @JvmStatic
-        var peerConnectionClientRef: WeakReference<PeerConnectionClient>? = null
     }
     private lateinit var waitingOverlay: View
     private lateinit var mSocketAddress: String
     private lateinit var roomId: String
     private lateinit var username: String
     private val permissionChecker = PermissionChecker()
-    private var peerConnectionClient: PeerConnectionClient? = null
+
+    // ✅ SDK kullanımı — eski PeerConnectionClient yerine
+    private var sdk: NativeVideoCallSDK? = null
+    private lateinit var eglBase: EglBase
 
     private lateinit var localView: SurfaceViewRenderer
     private lateinit var remoteView: SurfaceViewRenderer
-    private lateinit var eglBase: EglBase
 
     private var videoEnabled = true
     private var audioEnabled = true
@@ -67,7 +66,7 @@ class RoomActivity : AppCompatActivity(), RtcListener {
     private var lastAction = 0
     private var messageBottomSheet: BottomSheetDialog? = null
     // KRİTİK: Remote video track lifecycle — renegotiation'da eski track'i kaldırmak için
-    private var currentRemoteVideoTrack: org.webrtc.VideoTrack? = null
+    private var currentRemoteVideoTrack: VideoTrack? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,7 +100,6 @@ class RoomActivity : AppCompatActivity(), RtcListener {
             }
         }
 
-
         mSocketAddress = getString(R.string.serverAddress)
 
         localView = findViewById(R.id.local_view)
@@ -129,8 +127,6 @@ class RoomActivity : AppCompatActivity(), RtcListener {
 
         // Initialize TextViews
         val roomIdText = findViewById<TextView>(R.id.room_id)
-
-        // Set room ID
         roomIdText.text = "Room: $roomId"
 
         checkPermissions()
@@ -156,18 +152,24 @@ class RoomActivity : AppCompatActivity(), RtcListener {
     }
 
     private fun init() {
-        peerConnectionClient = PeerConnectionClient(
-            this, roomId, username, this, mSocketAddress, eglBase,
+        // ✅ SDK ile başlat — eski PeerConnectionClient yerine
+        val config = SDKConfig(
+            serverUrl = mSocketAddress,
+            turnUri = BuildConfig.TURN_URI,
+            turnUsername = BuildConfig.TURN_USERNAME,
+            turnPassword = BuildConfig.TURN_PASSWORD,
+            eglBase = eglBase
         )
-        peerConnectionClientRef = WeakReference(peerConnectionClient)
+        sdk = NativeVideoCallSDK(this, config)
 
         if (PermissionChecker.hasPermissions(this, RequiredPermissions)) {
-            peerConnectionClient?.start()
+            sdk?.joinRoom(roomId, username, this)
         }
+
         val btnFlash = findViewById<ImageButton>(R.id.btn_flash)
         btnFlash.setOnClickListener {
-            val isFront = peerConnectionClient?.useFrontCamera ?: true
-            
+            val isFront = sdk?.useFrontCamera ?: true
+
             if (isFront) {
                 Toast.makeText(this, "Ön kamerada flaş kullanılamaz.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
@@ -175,15 +177,13 @@ class RoomActivity : AppCompatActivity(), RtcListener {
 
             isFlashOn = !isFlashOn
 
-            // Flaş durumunu WebRTC istemcisine gönderiyoruz
-            val success = peerConnectionClient?.toggleFlash(isFlashOn) ?: false
+            val success = sdk?.toggleFlash(isFlashOn) ?: false
 
             if (success) {
                 btnFlash.setImageResource(
                     if (isFlashOn) R.drawable.flash else R.drawable.flash_off
                 )
             } else {
-                // Flaş açılamazsa durumu geri al
                 isFlashOn = false
                 Toast.makeText(this, "Flaş açılamadı. Arka kamerada olduğunuzdan emin olun.", Toast.LENGTH_SHORT).show()
             }
@@ -191,7 +191,6 @@ class RoomActivity : AppCompatActivity(), RtcListener {
         // Setup draggable local view
         val localViewContainer = findViewById<FrameLayout>(R.id.local_view_container)
 
-        // Set initial position to top-right corner to avoid jumping when first frame arrives
         val initialParams = localViewContainer.layoutParams as FrameLayout.LayoutParams
         initialParams.width = (resources.displayMetrics.density * 112).toInt()
         initialParams.height = (resources.displayMetrics.density * 160).toInt()
@@ -205,7 +204,6 @@ class RoomActivity : AppCompatActivity(), RtcListener {
         // Switch camera
         val switchCamera = findViewById<ImageButton>(R.id.switch_camera)
         switchCamera.setOnClickListener {
-            // Bozulmayı önlemek için ters dönünce
             val currentRotation = localViewContainer.rotationY
             val targetRotation = currentRotation + 180f
 
@@ -213,23 +211,20 @@ class RoomActivity : AppCompatActivity(), RtcListener {
             flipAnimator.duration = 600
             flipAnimator.start()
 
-            // Yazının ters dönmesini engellemek için (varsa)
-            // roleBadge artik yok
-
             if (isFlashOn) {
                 isFlashOn = false
                 btnFlash.setImageResource(R.drawable.flash_off)
-                peerConnectionClient?.toggleFlash(false)
+                sdk?.toggleFlash(false)
             }
             localView.postDelayed({
-                peerConnectionClient?.switchCamera()
+                sdk?.switchCamera()
             }, 300)
         }
 
         // Toggle video
         val btnVideo = findViewById<ImageButton>(R.id.btn_video)
         btnVideo.setOnClickListener {
-            peerConnectionClient?.toggleVideo(!videoEnabled)
+            sdk?.toggleVideo(!videoEnabled)
             videoEnabled = !videoEnabled
             btnVideo.setImageResource(
                 if (videoEnabled) R.drawable.video_fill else R.drawable.video_slash_fill
@@ -242,62 +237,54 @@ class RoomActivity : AppCompatActivity(), RtcListener {
         val localMuteIndicator = findViewById<ImageView>(R.id.local_mute_indicator)
 
         btnMute.setOnClickListener {
-            peerConnectionClient?.toggleAudio(!audioEnabled)
+            sdk?.toggleAudio(!audioEnabled)
             audioEnabled = !audioEnabled
             btnMute.setImageResource(
                 if (audioEnabled) R.drawable.mic_fill else R.drawable.mic_slash_fill
             )
-            // Show/hide mute indicator on local video
             localMuteIndicator.visibility = if (audioEnabled) View.GONE else View.VISIBLE
         }
 
 
         val hangUp = findViewById<ImageButton>(R.id.hang_up)
         hangUp.setOnClickListener {
-            peerConnectionClient?.onDestroy()
-            peerConnectionClient = null
+            sdk?.disconnect()
+            sdk = null
 
             messageBottomSheet?.dismiss()
 
             val intent = Intent(this, HomeActivity::class.java)
-
             intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
-
             startActivity(intent)
             finish()
         }
 
         localView.addFrameListener({ bitmap ->
-            // this will give exact size which remote peer will see
             Log.d(TAG, "localView size: ${bitmap.width} ${bitmap.height}")
 
             val newWidth = (resources.displayMetrics.density * 100).toInt()
-            // Calculate aspect ratio using float division to preserve accuracy
             val localAspectRatio = bitmap.height.toFloat() / bitmap.width.toFloat()
             val newHeight = (newWidth * localAspectRatio).toInt()
 
-            val localViewContainer = findViewById<FrameLayout>(R.id.local_view_container)
-            val params = localViewContainer.layoutParams as FrameLayout.LayoutParams
+            val lvContainer = findViewById<FrameLayout>(R.id.local_view_container)
+            val params = lvContainer.layoutParams as FrameLayout.LayoutParams
             params.width = newWidth
             params.height = newHeight
             params.rightMargin = (resources.displayMetrics.density * 16).toInt()
             params.topMargin = (resources.displayMetrics.density * 80).toInt()
-            // Position at top-right corner of the restricted area (below top bar)
             params.gravity = Gravity.TOP or Gravity.END
 
             runOnUiThread {
-                localViewContainer.layoutParams = params
+                lvContainer.layoutParams = params
             }
         }, 1F)
     }
     @SuppressLint("ClickableViewAccessibility")
     private fun setupDraggableView(view: FrameLayout) {
         view.setOnTouchListener { v, event ->
-            // Get the top bar and bottom controls to constrain the dragging area
             val topBar = findViewById<View>(R.id.top_bar)
             val bottomControls = findViewById<View>(R.id.bottom_controls_container)
 
-            // Calculate available area
             val topBarBottom = topBar.height
             val bottomControlsTop = bottomControls.top
 
@@ -312,7 +299,6 @@ class RoomActivity : AppCompatActivity(), RtcListener {
                     var newX = event.rawX + dX
                     var newY = event.rawY + dY
 
-                    // Get screen width and view dimensions
                     val screenWidth = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         windowManager.currentWindowMetrics.bounds.width()
                     } else {
@@ -323,11 +309,9 @@ class RoomActivity : AppCompatActivity(), RtcListener {
                         displaySize.x
                     }
 
-                    // Constrain X position
                     if (newX < 0) newX = 0f
                     if (newX + v.width > screenWidth) newX = (screenWidth - v.width).toFloat()
 
-                    // Constrain Y position to area between top bar and bottom controls
                     if (newY < topBarBottom) newY = topBarBottom.toFloat()
                     if (newY + v.height > bottomControlsTop) newY = (bottomControlsTop - v.height).toFloat()
 
@@ -338,7 +322,6 @@ class RoomActivity : AppCompatActivity(), RtcListener {
 
                 MotionEvent.ACTION_UP -> {
                     if (lastAction == MotionEvent.ACTION_MOVE) {
-                        // Snap to nearest edge (left or right)
                         val screenWidth2 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             windowManager.currentWindowMetrics.bounds.width()
                         } else {
@@ -352,17 +335,13 @@ class RoomActivity : AppCompatActivity(), RtcListener {
                         val currentX = v.x
                         val centerX = currentX + v.width / 2f
 
-                        // Determine which edge is closer
                         val margin = (16 * resources.displayMetrics.density).toInt()
                         val targetX = if (centerX < screenWidth2 / 2f) {
-                            // Snap to left edge
                             margin.toFloat()
                         } else {
-                            // Snap to right edge
                             (screenWidth2 - v.width - margin).toFloat()
                         }
 
-                        // Animate to the target position
                         v.animate()
                             .x(targetX)
                             .setDuration(200)
@@ -389,22 +368,17 @@ class RoomActivity : AppCompatActivity(), RtcListener {
         isAppInForeground = true
         Log.d(TAG, "onResume - app in foreground")
 
-        // If camera restart was deferred because app was in background, do it now
         if (needsCameraRestart) {
             Log.d(TAG, "Restarting camera after returning to foreground")
             needsCameraRestart = false
-            peerConnectionClient?.start()
+            sdk?.restartCamera()
         }
     }
 
     override fun onDestroy() {
-        println("CallActivity onDestroy $peerConnectionClient")
-        peerConnectionClient?.let {
-            println("CallActivity onDestroy")
-            it.onDestroy()
-        }
-        peerConnectionClientRef?.clear()
-        peerConnectionClientRef = null
+        println("CallActivity onDestroy $sdk")
+        sdk?.disconnect()
+        sdk = null
 
         messageBottomSheet?.dismiss()
         messageBottomSheet = null
@@ -416,71 +390,23 @@ class RoomActivity : AppCompatActivity(), RtcListener {
         super.onDestroy()
     }
 
-    override fun onStatusChanged(newStatus: String) {
-        runOnUiThread {
-           // Toast.makeText(this@RoomActivity, newStatus, Toast.LENGTH_SHORT).show()
+    // ===================== NativeVideoCallDelegate =====================
 
-            val roomIdText = findViewById<TextView>(R.id.room_id)
-
-            if (newStatus == "CONNECTED") {
-                roomIdText.text = "Room: $roomId (Bağlandı)"
-                roomIdText.setTextColor(Color.GREEN)
-                waitingOverlay.visibility = View.GONE
-            } else if (newStatus == "CONNECTING") {
-                roomIdText.text = "Room: $roomId (Bağlanıyor...)"
-                roomIdText.setTextColor(Color.YELLOW)
-            } else {
-                roomIdText.text = "Room: $roomId ($newStatus)"
-                roomIdText.setTextColor(Color.RED)
-            }
-        }
-    }
-
-
-    override fun onAddLocalStream(localStream: MediaStream) {
-        Log.d(TAG, "onAddLocalStream")
-
-        runOnUiThread {
-            // roleBadge artik yok
-        }
-
+    override fun onLocalStreamReady(localStream: MediaStream) {
+        Log.d(TAG, "onLocalStreamReady")
         val videoTrack = localStream.videoTracks[0]
         videoTrack.setEnabled(true)
         videoTrack.addSink(localView)
     }
 
-
-    override fun onRemoveLocalStream(localStream: MediaStream) {
-        Log.d(TAG, "onRemoveLocalStream")
-        if (localStream.videoTracks.isNotEmpty()) {
-            localStream.videoTracks[0].removeSink(localView)
-        }
-    }
-
-    override fun onAddRemoteStream(remoteStream: MediaStream) {
-        Log.d(TAG, "onAddRemoteStream")
-        // KRİTİK: UNIFIED_PLAN modunda remote video track yönetimi onTrack/onAddRemoteVideoTrack
-        // üzerinden yapılır. Burada sink eklemiyoruz — çift binding sorununu önler.
-        Log.i(TAG, "ℹ️ [onAddRemoteStream] UNIFIED_PLAN modunda bu callback'te sink eklenmez.")
-
-        runOnUiThread {
-            Log.d(TAG, "📹 [onAddRemoteStream] Remote Medya Algılandı, HUD gizleniyor...")
-            waitingOverlay.visibility = View.GONE
-            remoteView.visibility = View.VISIBLE
-        }
-    }
-
-    // UNIFIED_PLAN modunda onTrack ile gelen VideoTrack buraya gelir
-    override fun onAddRemoteVideoTrack(videoTrack: org.webrtc.VideoTrack) {
-        Log.i(TAG, "📹 [onAddRemoteVideoTrack] UNIFIED_PLAN remote video alındı (ID=${videoTrack.id()}, enabled=${videoTrack.enabled()})")
+    override fun onRemoteVideoTrackReceived(videoTrack: VideoTrack) {
+        Log.i(TAG, "📹 [onRemoteVideoTrackReceived] Remote video alındı (ID=${videoTrack.id()}, enabled=${videoTrack.enabled()})")
         videoTrack.setEnabled(true)
-        // KRİTİK: addSink ana thread'de yapılmalı (SurfaceViewRenderer thread safety)
         runOnUiThread {
             try {
-                // Eski remote video track'i sink'ten kaldır (renegotiation güvenliği)
                 val oldTrack = currentRemoteVideoTrack
                 if (oldTrack != null && oldTrack != videoTrack) {
-                    Log.i(TAG, "🔄 [onAddRemoteVideoTrack] Eski track kaldırılıyor (ID=${oldTrack.id()})")
+                    Log.i(TAG, "🔄 Eski track kaldırılıyor (ID=${oldTrack.id()})")
                     try {
                         oldTrack.removeSink(remoteView)
                     } catch (e: Exception) {
@@ -493,35 +419,47 @@ class RoomActivity : AppCompatActivity(), RtcListener {
                 remoteView.visibility = View.VISIBLE
                 videoTrack.addSink(remoteView)
                 remoteView.requestLayout()
-                Log.i(TAG, "✅ [onAddRemoteVideoTrack] Remote video track remoteView'a bağlandı ve layout tetiklendi!")
+                Log.i(TAG, "✅ Remote video track remoteView'a bağlandı!")
             } catch (e: Exception) {
-                Log.e(TAG, "❌ [onAddRemoteVideoTrack] addSink hatası", e)
+                Log.e(TAG, "❌ addSink hatası", e)
             }
         }
     }
 
-    override fun onRemoveRemoteStream() {
+    override fun onRemoteStreamRemoved() {
         runOnUiThread {
-            // 1. Karşı tarafın görüntüsünü temizle ve görünmez yap
             remoteView.clearImage()
             remoteView.visibility = View.GONE
-
-            // 2. BAGLANTI SONLANDI
             Toast.makeText(this, "Görüşme sonlandırıldı.", Toast.LENGTH_LONG).show()
-            
-            // Opsiyonel: Otomatik çıkış yapabiliriz veya odada bırakabiliriz
-            // Jitsi'de odayı tamamen kapatma yetkisi genellikle moderatördedir.
-            // Burada basitçe bilgi verip odada bırakıyoruz.
         }
     }
 
-    override fun onPeersConnectionStatusChange(success: Boolean) {
-        Log.d(TAG, "onPeersConnectionStatusChange: Success=$success")
+    override fun onConnectionStatusChanged(status: ConnectionStatus) {
+        runOnUiThread {
+            val roomIdText = findViewById<TextView>(R.id.room_id)
 
+            when (status) {
+                ConnectionStatus.CONNECTED -> {
+                    roomIdText.text = "Room: $roomId (Bağlandı)"
+                    roomIdText.setTextColor(Color.GREEN)
+                    waitingOverlay.visibility = View.GONE
+                }
+                ConnectionStatus.CONNECTING -> {
+                    roomIdText.text = "Room: $roomId (Bağlanıyor...)"
+                    roomIdText.setTextColor(Color.YELLOW)
+                }
+                else -> {
+                    roomIdText.text = "Room: $roomId ($status)"
+                    roomIdText.setTextColor(Color.RED)
+                }
+            }
+        }
     }
 
+    override fun onPeerConnectionStatusChanged(connected: Boolean) {
+        Log.d(TAG, "onPeerConnectionStatusChanged: connected=$connected")
+    }
 
-    // onJoinRequest artik RtcListener'da yok
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<String>,
@@ -530,9 +468,4 @@ class RoomActivity : AppCompatActivity(), RtcListener {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         permissionChecker.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
-
-
-    // onJoinRejected artik RtcListener'da yok
-    // onRoleDataReceived artik RtcListener'da yok
-
 }

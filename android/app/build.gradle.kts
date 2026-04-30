@@ -59,14 +59,8 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
     implementation("androidx.constraintlayout:constraintlayout:2.2.1")
-
-    implementation("io.socket:socket.io-client:2.1.2")
-
-    // Jitsi XMPP WebSocket iletişimi için OkHttp
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("io.github.webrtc-sdk:android:137.7151.05") // same WebRTC API, no code change required
-//    implementation("io.getstream:stream-webrtc-android:1.1.3") // same WebRTC API, no code change required
-    implementation("androidx.constraintlayout:constraintlayout:2.2.1")
     implementation("com.google.android.flexbox:flexbox:3.0.0")
 
+    // ✅ SDK modülü — WebRTC, Socket.IO, OkHttp artık SDK içinden geliyor
+    implementation(project(":jitsisdk"))
 }

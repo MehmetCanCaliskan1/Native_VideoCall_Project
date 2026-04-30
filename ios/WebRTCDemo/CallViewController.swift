@@ -1,12 +1,10 @@
 import UIKit
-import SocketIO
 import WebRTC
 import AVFoundation
 
 let SERVER_URL = "https://lithophytic-nonfilamentous-myrta.ngrok-free.dev"
 
-class CallViewController: UIViewController, WebRTCClientDelegate {
-    var targetSocketId: String?
+class CallViewController: UIViewController, NativeVideoCallDelegate {
     var isCurrentUserHost: Bool = false
     //bekleme
     private var isBackCameraActive: Bool = false
@@ -38,10 +36,8 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
     
     var roomId: String = ""
     var username: String = ""
-    let manager = SocketManager(socketURL: URL(string: SERVER_URL)!, config: [.log(true), .compress])
-    var socket: SocketIOClient!
-    var webRTCClient: WebRTCClient!
-    var useCustomCapturer: Bool = false
+    // ✅ SDK kullanımı — eski SocketManager/WebRTCClient yerine
+    var sdk: NativeVideoCallSDK!
     
     // UI State
     private var videoEnabled = true
@@ -106,18 +102,66 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
         navigationController?.setNavigationBarHidden(true, animated: false)
         navigationController?.interactivePopGestureRecognizer?.isEnabled = false
         
-        #if targetEnvironment(simulator)
-            useCustomCapturer = false
-        #endif
-        
-        socket = manager.defaultSocket
-        
         setupWaitingOverlay()
-        
-        setupSocketHandlers()
         setupUI()
         
-        socket.connect()
+        // ✅ SDK ile bağlan
+        let config = SDKConfig(
+            serverUrl: SERVER_URL,
+            turnServers: [
+                TURNServer(
+                    urls: ["turns:global.relay.metered.ca:443?transport=tcp"],
+                    username: "cbed5ed13e67a0e746979a5b",
+                    credential: "Cy6b78fOFK5r8GZ5"
+                ),
+                TURNServer(
+                    urls: ["turn:global.relay.metered.ca:80?transport=tcp"],
+                    username: "cbed5ed13e67a0e746979a5b",
+                    credential: "Cy6b78fOFK5r8GZ5"
+                ),
+                TURNServer(
+                    urls: ["turn:global.relay.metered.ca:80"],
+                    username: "cbed5ed13e67a0e746979a5b",
+                    credential: "Cy6b78fOFK5r8GZ5"
+                )
+            ]
+        )
+        
+        sdk = NativeVideoCallSDK(config: config)
+        
+        // Signaling callback'leri
+        sdk.onJoinRequest = { [weak self] requesterId, requesterName in
+            guard let self = self else { return }
+            let alert = UIAlertController(
+                title: "Katılım İsteği",
+                message: "\(requesterName) odaya katılmak istiyor. Onaylıyor musunuz?",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "Onayla", style: .default) { _ in
+                self.sdk.handleJoinRequest(decision: "approve", requesterId: requesterId, requesterName: requesterName)
+            })
+            alert.addAction(UIAlertAction(title: "Reddet", style: .destructive) { _ in
+                self.sdk.handleJoinRequest(decision: "reject", requesterId: requesterId, requesterName: requesterName)
+            })
+            self.present(alert, animated: true)
+        }
+        
+        sdk.onJoinRejected = { [weak self] in
+            let alert = UIAlertController(title: "Reddedildi", message: "Odaya giriş isteğiniz Host tarafından reddedildi.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Tamam", style: .default) { _ in
+                self?.navigationController?.popViewController(animated: true)
+            })
+            self?.present(alert, animated: true)
+        }
+        
+        sdk.onWaitingApproval = { [weak self] in
+            DispatchQueue.main.async {
+                self?.waitingOverlay.isHidden = false
+                self?.statusLabel.text = "Waiting for Host..."
+            }
+        }
+        
+        sdk.joinRoom(roomId: roomId, username: username, delegate: self)
     }
     
     override func viewWillAppear(_ animated: Bool) {
@@ -127,227 +171,7 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        socket.disconnect()
-        webRTCClient?.disconnect()
-    }
-    
-    // MARK: - Socket Setup
-    private func setupSocketHandlers() {
-        socket.on(clientEvent: .connect) { [weak self] data, ack in
-            guard let self = self else { return }
-            print("socket connected")
-            
-            let payload: [String: Any] = [
-                "roomId": self.roomId,
-                "username": self.username.isEmpty ? "iOS User" : self.username
-            ]
-            
-            // Backend uyumlu 'join-room'
-            self.socket.emit("join-room", payload)
-            
-            self.webRTCClient = WebRTCClient()
-            self.webRTCClient.delegate = self
-            self.webRTCClient.setup(videoTrack: true, audioTrack: true, customFrameCapturer: self.useCustomCapturer)
-            self.setupVideoViews()
-        }
-        
-        socket.on(clientEvent: .disconnect) { data, ack in
-            print("socket disconnected")
-        }
-        // Host iseniz, odaya girmek isteyen biri olduğunda tetiklenir
-        socket.on("join-request") { [weak self] data, _ in
-            guard let self = self,
-                  let payload = data as? [[String: Any]],
-                  let requesterId = payload[0]["socketId"] as? String,
-                  let requesterName = payload[0]["username"] as? String else { return }
-            
-            let alert = UIAlertController(
-                title: "Katılım İsteği",
-                message: "\(requesterName) odaya katılmak istiyor. Onaylıyor musunuz?",
-                preferredStyle: .alert
-            )
-            
-            alert.addAction(UIAlertAction(title: "Onayla", style: .default) { _ in
-                // Sunucuya onay gönder
-                self.socket.emit("handle-join-request", [
-                    "decision": "approve",
-                    "requesterId": requesterId,
-                    "requesterName": requesterName
-                ])
-            })
-            
-            alert.addAction(UIAlertAction(title: "Reddet", style: .destructive) { _ in
-                // Sunucuya red gönder
-                self.socket.emit("handle-join-request", [
-                    "decision": "reject",
-                    "requesterId": requesterId,
-                    "requesterName": requesterName
-                ])
-            })
-            
-            self.present(alert, animated: true)
-        }
-        socket.on("join-rejected") { [weak self] _, _ in
-            let alert = UIAlertController(title: "Reddedildi", message: "Odaya giriş isteğiniz Host tarafından reddedildi.", preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "Tamam", style: .default) { _ in
-                self?.navigationController?.popViewController(animated: true)
-            })
-            self?.present(alert, animated: true)
-        }
-        // Backend onaylayınca
-        socket.on("room-joined") { [weak self] data, ack in
-            guard let self = self,
-                  let args = data as? [[String: Any]],
-                  let firstArg = args.first else { return }
-            
-            // Bekleme ekranını kapat
-            DispatchQueue.main.async {
-                self.waitingOverlay.isHidden = true
-                let isHost = firstArg["isHost"] as? Bool ?? false
-                self.isCurrentUserHost = isHost
-                                self.hostLabel.isHidden = false
-                                
-                                if isHost {
-                                    self.hostLabel.text = "HOST"
-                                    self.hostLabel.backgroundColor = .systemOrange
-                                } else {
-                                    self.hostLabel.text = "GUEST"
-                                    self.hostLabel.backgroundColor = .systemBlue
-                                }
-            }
-
-            if let users = firstArg["users"] as? [[String: Any]] {
-                // Listedeki diğer kullanıcıyı hedef seç (Kendimiz hariç olan)
-                if let peer = users.first(where: { ($0["socketId"] as? String) != self.socket.sid }) {
-                    self.targetSocketId = peer["socketId"] as? String
-                    
-                    // Eğer biz Host değilsek, Offer'ı (bağlantı isteğini) biz başlatırız
-                    let isHost = firstArg["isHost"] as? Bool ?? false
-                    if !isHost {
-                        self.webRTCClient.connect(onSuccess: { offerSDP in
-                            self.sendSDP(sessionDescription: offerSDP)
-                        })
-                    }
-                }
-            }
-        }
-        socket.on("webrtc-offer") { [weak self] data, ack in
-            guard let payload = data as? [[String: Any]],
-                  let fromId = payload[0]["from"] as? String,
-                  let offerData = payload[0]["offer"] as? [String: Any],
-                  let sdp = offerData["sdp"] as? String else { return }
-            
-            let isRenegotiation = payload[0]["isRenegotiation"] as? Bool ?? false
-            
-            if isRenegotiation {
-                print("🔄 Renegotiation Offer alındı (source-add/remove), gönderen: \(fromId)")
-            } else {
-                print("Offer alındı, gönderen: \(fromId)")
-            }
-            
-            self?.targetSocketId = fromId
-            
-            let offerSDP = RTCSessionDescription(type: .offer, sdp: sdp)
-            self?.webRTCClient.receiveOffer(offerSDP: offerSDP, onCreateAnswer: { answerSDP in
-                self?.sendSDP(sessionDescription: answerSDP)
-            })
-        }
-        
-        socket.on("webrtc-answer") { [weak self] data, ack in
-            guard let payload = data as? [[String: Any]],
-                  let answerData = payload[0]["answer"] as? [String: Any],
-                  let sdp = answerData["sdp"] as? String else { return }
-            
-            print("Answer alındı")
-            
-            let answerSDP = RTCSessionDescription(type: .answer, sdp: sdp)
-            self?.webRTCClient.receiveAnswer(answerSDP: answerSDP)
-        }
-        
-        socket.on("webrtc-ice") { [weak self] data, ack in
-            guard let payload = data as? [[String: Any]],
-                  let candidateWrap = payload[0]["candidate"] as? [String: Any],
-                  let candidateSdp = candidateWrap["candidate"] as? String,
-                  let sdpMLineIndex = candidateWrap["sdpMLineIndex"] as? Int32 else { return }
-            
-            print("ICE Candidate alındı")
-            
-            self?.webRTCClient.receiveCandidate(
-                candidate: RTCIceCandidate(
-                    sdp: candidateSdp,
-                    sdpMLineIndex: sdpMLineIndex,
-                    sdpMid: candidateWrap["sdpMid"] as? String
-                )
-            )
-        }
-        socket.on("user-disconnected") { [weak self] data, _ in
-            guard let self = self else { return }
-            
-            // Ayrılan kişinin ismini al
-            var leaverName = "Misafir"
-            if let args = data as? [[String: Any]],
-               let firstArg = args.first,
-               let username = firstArg["username"] as? String {
-                leaverName = username
-            }
-            
-            print("\(leaverName) odadan ayrıldı.")
-            
-            DispatchQueue.main.async {
-                
-                // Eğer ben HOST DEĞİLSEM
-                // Odayı kapat ve çıkış yap.
-                if !self.isCurrentUserHost {
-                    let alert = UIAlertController(
-                        title: "Görüşme Sonlandı",
-                        message: "Host odadan ayrıldığı için görüşme sonlandırıldı.",
-                        preferredStyle: .alert
-                    )
-                    
-                    alert.addAction(UIAlertAction(title: "Tamam", style: .destructive) { _ in
-                        // WebRTC ve Socket bağlantılarını temizle
-                        self.socket.disconnect()
-                        self.webRTCClient?.disconnect()
-                        // Ekranı kapat
-                        self.navigationController?.popViewController(animated: true)
-                    })
-                    
-                    self.present(alert, animated: true)
-                    return
-                }
-                
-                
-                // Eğer ben Host isem ve Guest çıktıysa
-                if self.isCurrentUserHost {
-                    self.showToast(message: "\(leaverName) odadan ayrıldı.", duration: 4.0)
-                }
-                
-                // Bağlantı UI durumunu güncelle
-                self.statusLabel.text = "Disconnected"
-                self.connectionDot.isHidden = true
-                self.peersConnected = false
-                self.connectionDot.layer.removeAllAnimations()
-              
-            }
-        }
-        socket.on("waiting-approval") { [weak self] _, _ in
-            DispatchQueue.main.async {
-                self?.waitingOverlay.isHidden = false
-                self?.statusLabel.text = "Waiting for Host..."
-            }
-        }
-        
-        // KRİTİK: Gateway'den gelen DataChannel mesajlarını JVB'ye ilet
-        // Bu, ReceiverVideoConstraints'in JVB'ye ulaşması için ZORUNLU
-        socket.on("send-via-datachannel") { [weak self] data, ack in
-            guard let self = self else { return }
-            if let payload = data as? [[String: Any]],
-               let firstArg = payload.first,
-               let message = firstArg["message"] as? String {
-                print("📡 Gateway'den 'send-via-datachannel' alındı, JVB'ye iletiliyor...")
-                self.webRTCClient?.sendDataChannelMessage(message)
-            }
-        }
+        sdk?.disconnect()
     }
     
     // MARK: - UI Setup
@@ -722,11 +546,11 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
         }
     
     private func setupVideoViews() {
-        guard let webRTCClient = webRTCClient else { return }
+        // SDK tarafından oluşturulan view'ları yerleştiriyoruz
+        guard let localVideoView = sdk.localVideoVideoView(),
+              let remoteVideoView = sdk.remoteVideoView() else { return }
         
-        // Setup remote video
-        let remoteVideoView = webRTCClient.remoteVideoView()
-        webRTCClient.setupRemoteViewFrame(frame: view.bounds)
+        sdk.setupRemoteViewFrame(frame: view.bounds)
         remoteVideoView.translatesAutoresizingMaskIntoConstraints = false
         remoteVideoContainer.addSubview(remoteVideoView)
         
@@ -737,9 +561,7 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
             remoteVideoView.bottomAnchor.constraint(equalTo: remoteVideoContainer.bottomAnchor)
         ])
         
-        // Setup local video
-        let localVideoView = webRTCClient.localVideoView()
-        webRTCClient.setupLocalViewFrame(frame: CGRect(x: 0, y: 0, width: 112, height: 160))
+        sdk.setupLocalViewFrame(frame: CGRect(x: 0, y: 0, width: 112, height: 160))
         localVideoView.translatesAutoresizingMaskIntoConstraints = false
         
         if let rtcVideoView = localVideoView.subviews.last {
@@ -804,7 +626,7 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
     }
 
     @objc private func switchCameraTapped() {
-        webRTCClient?.switchCamera()
+        sdk?.switchCamera()
         
         // Kamera yönü durumunu tersine çevir
         isBackCameraActive.toggle()
@@ -824,8 +646,9 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
             flashButton.tintColor = .white
         }
     }
+    
     @objc private func muteButtonTapped() {
-        webRTCClient?.toggleAudio(enable: !audioEnabled)
+        sdk?.toggleAudio(!audioEnabled)
         audioEnabled.toggle()
         
         let config = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
@@ -834,7 +657,7 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
     }
     
     @objc private func videoButtonTapped() {
-        webRTCClient?.toggleVideo(enable: !videoEnabled)
+        sdk?.toggleVideo(!videoEnabled)
         videoEnabled.toggle()
         
         let config = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
@@ -844,6 +667,7 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
     }
     
     @objc private func endButtonTapped() {
+        sdk?.disconnect()
         navigationController?.popViewController(animated: true)
     }
     
@@ -904,54 +728,6 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
     }
     
     // MARK: - Helpers
-    private func sendSDP(sessionDescription: RTCSessionDescription) {
-        // 1. targetSocketId'nin dolu olduğunu kontrol et
-        guard let targetId = targetSocketId else {
-            print("Hata: targetSocketId nil, sinyal gönderilemedi!")
-            return
-        }
-        
-        var type = ""
-        if sessionDescription.type == .offer {
-            type = "offer"
-        } else if sessionDescription.type == .answer {
-            type = "answer"
-        }
-        
-        let sdpPayload: [String: Any] = [
-            "type": type,
-            "sdp": sessionDescription.sdp
-        ]
-        
-        //  targetId
-        let payload: [String: Any] = [
-            "to": targetId,
-            type: sdpPayload
-        ]
-        
-        print("Sinyal gönderiliyor: \(self.socket.sid ?? "unknown") -> \(targetId)")
-        socket.emit("webrtc-\(type)", payload)
-    }
-
-   private func sendCandidate(iceCandidate: RTCIceCandidate) {
-    guard let targetId = targetSocketId else { return }
-    
-    // KRİTİK: sdpMid'i olduğu gibi gönder — Gateway kendi midToContentName tablosundan doğru eşlemeyi yapar
-    // Önceden burada yanlış mapping yapılıyordu (audio→1, video→0) ve bu ICE candidate'lerin
-    // yanlış m-line'a eşlenmesine neden oluyordu.
-    let candidate: [String: Any] = [
-        "candidate": iceCandidate.sdp,
-        "sdpMid": iceCandidate.sdpMid ?? "",
-        "sdpMLineIndex": iceCandidate.sdpMLineIndex
-    ]
-    
-    let payload: [String: Any] = [
-        "to": targetId,
-        "candidate": candidate
-    ]
-    
-    socket.emit("webrtc-ice", payload)
-}
     func showToast(message: String, duration: TimeInterval = 3.0) {
         let toastLabel = UILabel()
         toastLabel.text = message
@@ -986,76 +762,91 @@ class CallViewController: UIViewController, WebRTCClientDelegate {
     }
 }
 
-// MARK: - WebRTC Delegate
+// MARK: - NativeVideoCallDelegate
 extension CallViewController {
-    func didGenerateCandidate(iceCandidate: RTCIceCandidate) {
-        sendCandidate(iceCandidate: iceCandidate)
+    
+    func didReceiveLocalVideoView(_ view: UIView) {
+        // setupVideoViews içinde handle ediyoruz veya burada tekrar yerleştirebiliriz
     }
     
-    func didIceConnectionStateChanged(iceConnectionState: RTCIceConnectionState) {
-        print("ICE Connection State: \(iceConnectionState)")
+    func didReceiveRemoteVideoView(_ view: UIView) {
+        setupVideoViews()
     }
     
-    func didConnectWebRTC() {
+    func didReceiveRemoteVideoTrack(_ videoTrack: RTCVideoTrack) {
+        print("📹 [CallViewController] Remote video track alındı (id=\(videoTrack.trackId))")
+        
         DispatchQueue.main.async {
-            self.peersConnected = true
-            self.statusLabel.text = "Connected"
-            self.connectionDot.isHidden = false
+            self.waitingOverlay.isHidden = true
+            self.remoteVideoContainer.isHidden = false
             
-            let pulseAnimation = CABasicAnimation(keyPath: "opacity")
-            pulseAnimation.fromValue = 1.0
-            pulseAnimation.toValue = 0.3
-            pulseAnimation.duration = 1.0
-            pulseAnimation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            pulseAnimation.autoreverses = true
-            pulseAnimation.repeatCount = .infinity
-            self.connectionDot.layer.add(pulseAnimation, forKey: "pulse")
+            // UI katmanlarını düzenle
+            self.view.sendSubviewToBack(self.remoteVideoContainer)
+            self.gradientOverlayTop.layer.zPosition = 1
+            self.gradientOverlayBottom.layer.zPosition = 1
+            self.bottomControlsContainer.layer.zPosition = 2
         }
     }
     
-    func didDisconnectWebRTC() {
+    func didRemoveRemoteStream() {
         DispatchQueue.main.async {
-            self.peersConnected = false
-            self.statusLabel.text = "Disconnected"
-            self.connectionDot.isHidden = true
-            self.connectionDot.layer.removeAllAnimations()
+            // Eğer ben HOST DEĞİLSEM
+            if !self.sdk.isCurrentUserHost {
+                let alert = UIAlertController(
+                    title: "Görüşme Sonlandı",
+                    message: "Host odadan ayrıldığı için görüşme sonlandırıldı.",
+                    preferredStyle: .alert
+                )
+                
+                alert.addAction(UIAlertAction(title: "Tamam", style: .destructive) { _ in
+                    self.sdk.disconnect()
+                    self.navigationController?.popViewController(animated: true)
+                })
+                
+                self.present(alert, animated: true)
+            } else {
+                self.showToast(message: "Katılımcı odadan ayrıldı.", duration: 4.0)
+                self.statusLabel.text = "Disconnected"
+                self.connectionDot.isHidden = true
+                self.peersConnected = false
+                self.connectionDot.layer.removeAllAnimations()
+            }
         }
     }
     
-    func onDataChannelStateChange(state: RTCDataChannelState) {
+    func didChangeConnectionStatus(_ status: ConnectionStatus) {
+        DispatchQueue.main.async {
+            self.statusLabel.text = status.rawValue
+            
+            if status == .connected {
+                self.peersConnected = true
+                self.connectionDot.isHidden = false
+                
+                let pulseAnimation = CABasicAnimation(keyPath: "opacity")
+                pulseAnimation.fromValue = 1.0
+                pulseAnimation.toValue = 0.3
+                pulseAnimation.duration = 1.0
+                pulseAnimation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                pulseAnimation.autoreverses = true
+                pulseAnimation.repeatCount = .infinity
+                self.connectionDot.layer.add(pulseAnimation, forKey: "pulse")
+                
+                self.waitingOverlay.isHidden = true
+                
+                // Host/Guest etiketini güncelle
+                self.hostLabel.isHidden = false
+                if self.sdk.isCurrentUserHost {
+                    self.hostLabel.text = "HOST"
+                    self.hostLabel.backgroundColor = .systemOrange
+                } else {
+                    self.hostLabel.text = "GUEST"
+                    self.hostLabel.backgroundColor = .systemBlue
+                }
+            }
+        }
     }
     
-    func onPeersConnectionStatusChange(connected: Bool) {
-    }
-    
-    // KRİTİK: UNIFIED_PLAN modunda remote video track geldiğinde çağrılır
-    func didReceiveRemoteVideoTrack(videoTrack: RTCVideoTrack) {
-    print("📹 [CallViewController] Remote video track alındı (id=\(videoTrack.trackId))")
-    
-    DispatchQueue.main.async {
-        self.waitingOverlay.isHidden = true
-        self.remoteVideoContainer.isHidden = false
-        
-        // ⚠️ ZORLAMA: Metal View'ın frame'inin güncellendiğinden emin ol
-        self.remoteVideoContainer.layoutIfNeeded()
-        
-        // Video katmanını diğer UI elemanlarının altında tut ama ekranda göster
-        self.view.sendSubviewToBack(self.remoteVideoContainer)
-        self.gradientOverlayTop.layer.zPosition = 1
-        self.gradientOverlayBottom.layer.zPosition = 1
-        self.bottomControlsContainer.layer.zPosition = 2
-    }
-}
-    
-    // KRİTİK: DataChannel açıldığında Gateway'e bildir
-    // Gateway bu bildirimi alınca ReceiverVideoConstraints gönderir → JVB video forward eder
-    func didDataChannelOpen() {
-        print("📡 [CallViewController] DataChannel açıldı! Gateway'e bildiriliyor...")
-        socket.emit("datachannel-open", [String: Any]())
-    }
-    
-    func didReceiveDataChannelMessage(message: String) {
-        // JVB'den gelen DataChannel mesajları burada işlenebilir
-        // Şimdilik loglama yeterli
+    func didChangePeerConnectionStatus(connected: Bool) {
+        print("Peer connection status: \(connected)")
     }
 }
