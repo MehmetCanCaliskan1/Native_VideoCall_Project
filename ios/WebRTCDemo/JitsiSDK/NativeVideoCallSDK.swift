@@ -39,6 +39,7 @@ public class NativeVideoCallSDK {
     ///   - username: Kullanıcı adı
     ///   - delegate: Olay bildirim callback'leri
     public func joinRoom(roomId: String, username: String, delegate: NativeVideoCallDelegate) {
+        print("🚀 SDK: joinRoom çağrıldı! (Room: \(roomId), User: \(username))")
         self.roomId = roomId
         self.username = username
         self.delegate = delegate

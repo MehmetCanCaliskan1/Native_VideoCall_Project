@@ -7,19 +7,30 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		2B0F7E202C9B1FF200EC81C9 /* PeerConnectionClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B0F7E1F2C9B1FF200EC81C9 /* PeerConnectionClient.swift */; };
+		04D06BEE7D012FD3976C2BCC /* NativeVideoCallSDK.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6FD5E36A668B63521B18516 /* NativeVideoCallSDK.swift */; };
+		14CF706C1991CBBAA6BE6A8C /* SDKConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = C63D5CCE099FB4F9126CF6F3 /* SDKConfig.swift */; };
+		14F2AB5F4486B19905869502 /* NativeVideoCallSDK.swift in Sources */ = {isa = PBXBuildFile; fileRef = 043B1089A6A56FAE815D8CBB /* NativeVideoCallSDK.swift */; };
 		2B7458052C98569C003184F2 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B7458042C98569C003184F2 /* AppDelegate.swift */; };
 		2B7458072C98569C003184F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B7458062C98569C003184F2 /* SceneDelegate.swift */; };
 		2B7458092C98569C003184F2 /* ViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B7458082C98569C003184F2 /* ViewController.swift */; };
 		2B74580E2C98569D003184F2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2B74580D2C98569D003184F2 /* Assets.xcassets */; };
 		2BBD7BE02C986915003B4801 /* CallViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BBD7BDF2C986915003B4801 /* CallViewController.swift */; };
 		2BCB1DF8AFEE89786F5F8EF3 /* Pods_WebRTCDemo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 38CD77A762034D2B49399C9D /* Pods_WebRTCDemo.framework */; };
+		3C8223ED8050B161AE173406 /* SignalingManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63E31E5DC5DC95258FBBE9C1 /* SignalingManager.swift */; };
+		4F3856D88AB1D8B842382188 /* ConnectionStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2EDCCE89547DDF7FCA81AA2 /* ConnectionStatus.swift */; };
+		513AC2A045134AEE56CF516D /* SignalingManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6369DD41FA9CDDE3A42AABB /* SignalingManager.swift */; };
+		685128C8496A6AC847E8A806 /* SDKConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4FB4BAD66854A8D0569C552 /* SDKConfig.swift */; };
+		7DA18FBD3D8D1D056A9AEC97 /* WebRTCClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9070A6A2505F40D7167EF08D /* WebRTCClient.swift */; };
 		9360901F2F3131DC009AFB63 /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9360901E2F3131DC009AFB63 /* AudioToolbox.framework */; };
 		936090212F3131E6009AFB63 /* CoreAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 936090202F3131E6009AFB63 /* CoreAudio.framework */; };
 		936090232F3131ED009AFB63 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 936090222F3131ED009AFB63 /* AVFoundation.framework */; };
 		936090252F313243009AFB63 /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 936090242F313243009AFB63 /* CoreMedia.framework */; };
 		936090272F31324F009AFB63 /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 936090262F31324F009AFB63 /* CoreVideo.framework */; };
 		93BFD6B22F33394600C92849 /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 93BFD6B02F33394600C92849 /* Main.storyboard */; };
+		A14510A4CFFA95D203D51D76 /* WebRTCClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A37FE64DD2E280BF8B2093A /* WebRTCClient.swift */; };
+		B76B0EDADB47783D279B2C3A /* NativeVideoCallDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30666AE6EEF4408AEF6ACC10 /* NativeVideoCallDelegate.swift */; };
+		B9BEE58339485C1FA3BB42B1 /* ConnectionStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC8CB95EA5C8D43876DA5FF /* ConnectionStatus.swift */; };
+		CC50122DCF4DDA77D3B27E24 /* NativeVideoCallDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B6EAD58EE443DC7F7D0783B /* NativeVideoCallDelegate.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -36,7 +47,10 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		2B0F7E1F2C9B1FF200EC81C9 /* PeerConnectionClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerConnectionClient.swift; sourceTree = "<group>"; };
+		043B1089A6A56FAE815D8CBB /* NativeVideoCallSDK.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NativeVideoCallSDK.swift; path = JitsiSDK/NativeVideoCallSDK.swift; sourceTree = "<group>"; };
+		1A37FE64DD2E280BF8B2093A /* WebRTCClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WebRTCClient.swift; path = JitsiSDK/Internal/WebRTCClient.swift; sourceTree = "<group>"; };
+		1BC8CB95EA5C8D43876DA5FF /* ConnectionStatus.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ConnectionStatus.swift; path = JitsiSDK/ConnectionStatus.swift; sourceTree = "<group>"; };
+		2B6EAD58EE443DC7F7D0783B /* NativeVideoCallDelegate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NativeVideoCallDelegate.swift; path = JitsiSDK/NativeVideoCallDelegate.swift; sourceTree = "<group>"; };
 		2B7458012C98569C003184F2 /* WebRTCDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WebRTCDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		2B7458042C98569C003184F2 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		2B7458062C98569C003184F2 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
@@ -47,7 +61,10 @@
 		2BF2E2142CA14F2E003EFE08 /* ReplayKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ReplayKit.framework; path = System/Library/Frameworks/ReplayKit.framework; sourceTree = SDKROOT; };
 		2BF2E2202CA14F2E003EFE08 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
 		2BF2E2332CA159AE003EFE08 /* WebRTCDemo.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WebRTCDemo.entitlements; sourceTree = "<group>"; };
+		30666AE6EEF4408AEF6ACC10 /* NativeVideoCallDelegate.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NativeVideoCallDelegate.swift; path = JitsiSDK/NativeVideoCallDelegate.swift; sourceTree = "<group>"; };
 		38CD77A762034D2B49399C9D /* Pods_WebRTCDemo.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_WebRTCDemo.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		63E31E5DC5DC95258FBBE9C1 /* SignalingManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SignalingManager.swift; path = JitsiSDK/SignalingManager.swift; sourceTree = "<group>"; };
+		9070A6A2505F40D7167EF08D /* WebRTCClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WebRTCClient.swift; path = JitsiSDK/Internal/WebRTCClient.swift; sourceTree = "<group>"; };
 		928AA20DFEBA2648C061C8FC /* Pods-WebRTCDemo.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-WebRTCDemo.release.xcconfig"; path = "Target Support Files/Pods-WebRTCDemo/Pods-WebRTCDemo.release.xcconfig"; sourceTree = "<group>"; };
 		9360901E2F3131DC009AFB63 /* AudioToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AudioToolbox.framework; path = System/Library/Frameworks/AudioToolbox.framework; sourceTree = SDKROOT; };
 		936090202F3131E6009AFB63 /* CoreAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreAudio.framework; path = System/Library/Frameworks/CoreAudio.framework; sourceTree = SDKROOT; };
@@ -56,9 +73,14 @@
 		936090262F31324F009AFB63 /* CoreVideo.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreVideo.framework; path = System/Library/Frameworks/CoreVideo.framework; sourceTree = SDKROOT; };
 		9383A9B72F31DB0B00C5F621 /* WebRTCDemo-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "WebRTCDemo-Bridging-Header.h"; sourceTree = "<group>"; };
 		93BFD6B12F33394600C92849 /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
+		A2EDCCE89547DDF7FCA81AA2 /* ConnectionStatus.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ConnectionStatus.swift; path = JitsiSDK/ConnectionStatus.swift; sourceTree = "<group>"; };
 		BD8843436D2FB83046716579 /* Pods-WebRTCDemoScreenBroadcast.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-WebRTCDemoScreenBroadcast.debug.xcconfig"; path = "Target Support Files/Pods-WebRTCDemoScreenBroadcast/Pods-WebRTCDemoScreenBroadcast.debug.xcconfig"; sourceTree = "<group>"; };
+		C6369DD41FA9CDDE3A42AABB /* SignalingManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SignalingManager.swift; path = JitsiSDK/SignalingManager.swift; sourceTree = "<group>"; };
+		C63D5CCE099FB4F9126CF6F3 /* SDKConfig.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SDKConfig.swift; path = JitsiSDK/SDKConfig.swift; sourceTree = "<group>"; };
 		EB4C4CE6D9622011D0223E17 /* Pods-WebRTCDemoScreenBroadcast.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-WebRTCDemoScreenBroadcast.release.xcconfig"; path = "Target Support Files/Pods-WebRTCDemoScreenBroadcast/Pods-WebRTCDemoScreenBroadcast.release.xcconfig"; sourceTree = "<group>"; };
 		F27C035422F919648ABB9E2C /* Pods-WebRTCDemo.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-WebRTCDemo.debug.xcconfig"; path = "Target Support Files/Pods-WebRTCDemo/Pods-WebRTCDemo.debug.xcconfig"; sourceTree = "<group>"; };
+		F4FB4BAD66854A8D0569C552 /* SDKConfig.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SDKConfig.swift; path = JitsiSDK/SDKConfig.swift; sourceTree = "<group>"; };
+		F6FD5E36A668B63521B18516 /* NativeVideoCallSDK.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NativeVideoCallSDK.swift; path = JitsiSDK/NativeVideoCallSDK.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -78,6 +100,15 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		1FFB333E9D0DE791B2A5A15C /* Internal */ = {
+			isa = PBXGroup;
+			children = (
+				9070A6A2505F40D7167EF08D /* WebRTCClient.swift */,
+				1A37FE64DD2E280BF8B2093A /* WebRTCClient.swift */,
+			);
+			name = Internal;
+			sourceTree = "<group>";
+		};
 		2B7457F82C98569C003184F2 = {
 			isa = PBXGroup;
 			children = (
@@ -104,13 +135,31 @@
 				2B7458122C98569D003184F2 /* Info.plist */,
 				2B7458042C98569C003184F2 /* AppDelegate.swift */,
 				2BBD7BDF2C986915003B4801 /* CallViewController.swift */,
-				2B0F7E1F2C9B1FF200EC81C9 /* PeerConnectionClient.swift */,
 				2B7458062C98569C003184F2 /* SceneDelegate.swift */,
 				93BFD6B02F33394600C92849 /* Main.storyboard */,
 				2B7458082C98569C003184F2 /* ViewController.swift */,
 				2B74580D2C98569D003184F2 /* Assets.xcassets */,
+				39E015F96A7C4D0049940AB6 /* JitsiSDK */,
 			);
 			path = WebRTCDemo;
+			sourceTree = "<group>";
+		};
+		39E015F96A7C4D0049940AB6 /* JitsiSDK */ = {
+			isa = PBXGroup;
+			children = (
+				F4FB4BAD66854A8D0569C552 /* SDKConfig.swift */,
+				63E31E5DC5DC95258FBBE9C1 /* SignalingManager.swift */,
+				2B6EAD58EE443DC7F7D0783B /* NativeVideoCallDelegate.swift */,
+				1FFB333E9D0DE791B2A5A15C /* Internal */,
+				1BC8CB95EA5C8D43876DA5FF /* ConnectionStatus.swift */,
+				043B1089A6A56FAE815D8CBB /* NativeVideoCallSDK.swift */,
+				C63D5CCE099FB4F9126CF6F3 /* SDKConfig.swift */,
+				C6369DD41FA9CDDE3A42AABB /* SignalingManager.swift */,
+				30666AE6EEF4408AEF6ACC10 /* NativeVideoCallDelegate.swift */,
+				A2EDCCE89547DDF7FCA81AA2 /* ConnectionStatus.swift */,
+				F6FD5E36A668B63521B18516 /* NativeVideoCallSDK.swift */,
+			);
+			name = JitsiSDK;
 			sourceTree = "<group>";
 		};
 		3B33830A80E6FD96FE7854A7 /* Pods */ = {
@@ -255,11 +304,22 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				2B0F7E202C9B1FF200EC81C9 /* PeerConnectionClient.swift in Sources */,
 				2B7458092C98569C003184F2 /* ViewController.swift in Sources */,
 				2B7458052C98569C003184F2 /* AppDelegate.swift in Sources */,
 				2BBD7BE02C986915003B4801 /* CallViewController.swift in Sources */,
 				2B7458072C98569C003184F2 /* SceneDelegate.swift in Sources */,
+				685128C8496A6AC847E8A806 /* SDKConfig.swift in Sources */,
+				3C8223ED8050B161AE173406 /* SignalingManager.swift in Sources */,
+				CC50122DCF4DDA77D3B27E24 /* NativeVideoCallDelegate.swift in Sources */,
+				7DA18FBD3D8D1D056A9AEC97 /* WebRTCClient.swift in Sources */,
+				B9BEE58339485C1FA3BB42B1 /* ConnectionStatus.swift in Sources */,
+				14F2AB5F4486B19905869502 /* NativeVideoCallSDK.swift in Sources */,
+				14CF706C1991CBBAA6BE6A8C /* SDKConfig.swift in Sources */,
+				513AC2A045134AEE56CF516D /* SignalingManager.swift in Sources */,
+				B76B0EDADB47783D279B2C3A /* NativeVideoCallDelegate.swift in Sources */,
+				A14510A4CFFA95D203D51D76 /* WebRTCClient.swift in Sources */,
+				4F3856D88AB1D8B842382188 /* ConnectionStatus.swift in Sources */,
+				04D06BEE7D012FD3976C2BCC /* NativeVideoCallSDK.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

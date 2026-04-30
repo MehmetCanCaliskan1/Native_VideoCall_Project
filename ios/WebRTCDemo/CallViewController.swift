@@ -547,7 +547,7 @@ class CallViewController: UIViewController, NativeVideoCallDelegate {
     
     private func setupVideoViews() {
         // SDK tarafından oluşturulan view'ları yerleştiriyoruz
-        guard let localVideoView = sdk.localVideoVideoView(),
+        guard let localVideoView = sdk.localVideoView(),
               let remoteVideoView = sdk.remoteVideoView() else { return }
         
         sdk.setupRemoteViewFrame(frame: view.bounds)

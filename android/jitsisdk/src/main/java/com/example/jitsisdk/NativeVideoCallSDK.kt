@@ -110,6 +110,7 @@ class NativeVideoCallSDK(
      * @param delegate  Olay bildirim callback'leri
      */
     fun joinRoom(roomId: String, username: String, delegate: NativeVideoCallDelegate) {
+        Log.d(TAG, "🚀 SDK: joinRoom çağrıldı! (Room: $roomId, User: $username)")
         this.delegate = delegate
 
         initWebRtc()
