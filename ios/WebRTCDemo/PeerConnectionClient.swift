@@ -210,6 +210,24 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
             optionalConstraints: ["DtlsSrtpKeyAgreement": "true"]
         )
         
+        // KRİTİK: iOS Ses Konfigürasyonu (RTCAudioSession)
+        // Loglardaki -50 hatasını önlemek ve sesi ahize yerine hoparlöre yönlendirmek için gereklidir.
+        let audioSession = RTCAudioSession.sharedInstance()
+        audioSession.lockForConfiguration()
+        do {
+            // Sesi hem oynatmak hem kaydetmek için, varsayılan olarak hoparlöre ve Bluetooth'a izin vererek ayarla
+            try audioSession.setCategory(.playAndRecord,
+                                         with: [.defaultToSpeaker, .allowBluetooth])
+            
+            // Görüntülü konuşma moduna al (Echo cancellation vs. için optimize eder)
+            try audioSession.setMode(.videoChat)
+            try audioSession.setActive(true)
+            print("✅ iOS RTCAudioSession başarıyla yapılandırıldı (Speaker mode)")
+        } catch {
+            print("❌ WebRTC Audio Session ayarlanırken hata oluştu: \(error.localizedDescription)")
+        }
+        audioSession.unlockForConfiguration()
+        
         // Factory'nin var olduğundan emin olalım
         guard let pc = self.peerConnectionFactory.peerConnection(
             with: rtcConf,
