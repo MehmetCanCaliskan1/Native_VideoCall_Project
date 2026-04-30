@@ -35,12 +35,17 @@ android {
 }
 
 dependencies {
-    // WebRTC — api() ile dışarıya açıyoruz çünkü VideoTrack, EglBase vb. app tarafından kullanılacak
-    api("io.github.webrtc-sdk:android:137.7151.05")
+    // WebRTC — api() ile dışarıya açıyoruz çünkü VideoTrack, EglBase vb. app tarafından    // WebRTC
+    api("io.github.webrtc-sdk:android:125.6422.01")
+    
+    // Socket.io
+    api("io.socket:socket.io-client:2.1.0") {
+        exclude(group = "org.json", module = "json")
+    }
 
-    // Signaling
-    implementation("io.socket:socket.io-client:2.1.2")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // OkHttp (Sinyalizasyon ve Jitsi işlemleri için)
+    api("com.squareup.okhttp3:okhttp:4.12.0")
+    api("com.squareup.okhttp3:logging-interceptor:4.12.0")
 
     // Android
     implementation("androidx.core:core-ktx:1.17.0")

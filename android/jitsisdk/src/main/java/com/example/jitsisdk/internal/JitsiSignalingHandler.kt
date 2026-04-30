@@ -2,15 +2,17 @@ package com.example.jitsisdk.internal
 
 import android.util.Log
 import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import java.util.UUID
 
 /**
  * Jitsi Sunucusu ile XMPP(Jingle) protokolünü saf WebSocket üzerinden
- * konuşturmak için geliştirilen sınıf.
+ * konuşturmak için geliştirmeye başladığımız ilk sınıfımız.
  */
-internal class JitsiSignalingHandler(private val jitsiDomain: String) {
+class JitsiSignalingHandler(private val jitsiDomain: String) {
 
     companion object {
-        private const val TAG = "JitsiSDK.XMPP"
+        private const val TAG = "JitsiXMPP"
     }
 
     private var webSocket: WebSocket? = null
