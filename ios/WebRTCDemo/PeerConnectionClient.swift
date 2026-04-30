@@ -573,34 +573,19 @@ extension WebRTCClient: RTCDataChannelDelegate {
 }
 
 // MARK: - RTCVideoViewDelegate
+// MARK: - RTCVideoViewDelegate
 extension WebRTCClient {
     func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
-        let isLandscape = size.width > size.height
-        var renderView: RTCMTLVideoView?
-        var parentView: UIView?
+        // Matematiksel hesaplamaları sildik! 
+        // Sadece renderView'ın, parentView'ı tam kapladığından emin oluyoruz.
         
         if videoView.isEqual(localRenderView) {
-            renderView = localRenderView
-            parentView = localView
+            localRenderView?.frame = localView.bounds
         } else if videoView.isEqual(remoteRenderView!) {
-            renderView = remoteRenderView
-            parentView = remoteView
-        }
-        
-        guard let _renderView = renderView, let _parentView = parentView else { return }
-        
-        if isLandscape {
-            let ratio = size.height / size.width
-            _renderView.frame = CGRect(x: 0, y: 0, width: _parentView.frame.width, height: _parentView.frame.width * ratio)
-            _renderView.center.y = _parentView.frame.height / 2
-        } else {
-            let ratio = size.width / size.height
-            _renderView.frame = CGRect(x: 0, y: 0, width: _parentView.frame.height * ratio, height: _parentView.frame.height)
-            _renderView.center.x = _parentView.frame.width / 2
+            remoteRenderView?.frame = remoteView.bounds
         }
     }
 }
-
 // MARK: - Public Control Methods
 extension WebRTCClient {
     func toggleVideo(enable: Bool) {
