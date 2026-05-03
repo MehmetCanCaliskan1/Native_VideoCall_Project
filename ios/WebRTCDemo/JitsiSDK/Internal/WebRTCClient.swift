@@ -22,7 +22,8 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
     
     // KRİTİK: DataChannel — JVB'ye ReceiverVideoConstraints göndermek için ZORUNLU
     private var dataChannel: RTCDataChannel?
-    private var dcMessageQueue: [String] = []
+    // KRİTİK: Mesaj kuyruğu — özellikle ReceiverVideoConstraints için sadece en güncel olanı tutmalıyız.
+    private var dcMessageQueue: [String: String] = [:]
     
     private var channels: (video: Bool, audio: Bool) = (false, false)
     private var useFrontCamera = true
@@ -122,10 +123,10 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
         self.peerConnection!.delegate = self
         
         if self.channels.video {
-            self.peerConnection!.add(localVideoTrack, streamIds: ["stream0"])
+            self.peerConnection!.add(localVideoTrack, streamIds: [])
         }
         if self.channels.audio {
-            self.peerConnection!.add(localAudioTrack, streamIds: ["stream0"])
+            self.peerConnection!.add(localAudioTrack, streamIds: [])
         }
         
         makeOffer(onSuccess: onSuccess)
@@ -145,10 +146,10 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
             self.peerConnection!.delegate = self
             
             if self.channels.video {
-                self.peerConnection!.add(localVideoTrack, streamIds: ["stream-0"])
+                self.peerConnection!.add(localVideoTrack, streamIds: [])
             }
             if self.channels.audio {
-                self.peerConnection!.add(localAudioTrack, streamIds: ["stream-0"])
+                self.peerConnection!.add(localAudioTrack, streamIds: [])
             }
             
             // KRİTİK: bridge-channel DataChannel oluştur (Jitsi standardı)
@@ -500,7 +501,7 @@ extension WebRTCClient {
         """
         self.sendDataChannelMessage(simpleConstraints)
         
-        for msg in dcMessageQueue {
+        for (_, msg) in dcMessageQueue {
             actuallySendDCMessage(msg)
         }
         dcMessageQueue.removeAll()
@@ -518,7 +519,15 @@ extension WebRTCClient {
             actuallySendDCMessage(message)
         } else {
             print("⚠️ DataChannel henüz açık değil, mesaj kuyruğa alındı")
-            dcMessageQueue.append(message)
+            
+            // Eğer mesaj bir Colibri mesajıysa (JSON), tipine göre overwrite et
+            if let data = message.data(using: .utf8),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let colibriClass = json["colibriClass"] as? String {
+                dcMessageQueue[colibriClass] = message
+            } else {
+                dcMessageQueue[UUID().uuidString] = message
+            }
         }
     }
     
@@ -608,8 +617,8 @@ extension WebRTCClient {
             
             self.startCaptureLocalVideo(
                 cameraPositon: newPosition,
-                videoWidth: 640,
-                videoHeight: 640 * 16 / 9,
+                videoWidth: 720,
+                videoHeight: 1280,
                 videoFps: 30
             )
             self.isSwitchingCamera = false

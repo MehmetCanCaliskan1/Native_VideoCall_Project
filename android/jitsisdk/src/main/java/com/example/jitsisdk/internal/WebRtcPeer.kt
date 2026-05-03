@@ -56,10 +56,10 @@ internal class WebRtcPeer(
 
         // Local track'leri ekle
         localStream.audioTracks.firstOrNull()
-            ?.let { peerConnection.addTrack(it, listOf("ARDAMS")) }
+            ?.let { peerConnection.addTrack(it) }
 
         localStream.videoTracks.firstOrNull()
-            ?.let { peerConnection.addTrack(it, listOf("ARDAMS")) }
+            ?.let { peerConnection.addTrack(it) }
 
         // KRİTİK: DataChannel'ı JVB'nin açmasını beklemek yerine kendimiz açıyoruz.
         // Label: "bridge-channel" (Jitsi standardı)
@@ -223,7 +223,12 @@ internal class WebRtcPeer(
     }
 
     override fun onSetFailure(error: String) {
-        Log.e(TAG, "SDP set failure: $error")
+        Log.e(TAG, "❌ SDP set failure: $error")
+        // Hata durumunda SDP'yi logla (Remote Description hatalarını ayıklamak için kritik)
+        val remoteSdp = peerConnection.remoteDescription?.description ?: "null"
+        val localSdp = peerConnection.localDescription?.description ?: "null"
+        Log.e(TAG, "Debug SDP - Local: \n$localSdp")
+        Log.e(TAG, "Debug SDP - Remote: \n$remoteSdp")
     }
 
     override fun onSignalingChange(state: PeerConnection.SignalingState) {}
@@ -315,7 +320,8 @@ internal class WebRtcPeer(
         }
     }
 
-    private val dcMessageQueue = mutableListOf<String>()
+    // KRİTİK: Mesaj kuyruğu — özellikle ReceiverVideoConstraints için sadece en güncel olanı tutmalıyız.
+    private val dcMessageQueue = mutableMapOf<String, String>()
 
     private fun onBridgeChannelOpen() {
         Log.i(TAG, "📡 bridge-channel AÇILDI. ClientHello ve bekleyen mesajlar gönderiliyor...")
@@ -334,7 +340,7 @@ internal class WebRtcPeer(
 
         // Bekleyen mesajları gönder
         synchronized(dcMessageQueue) {
-            val iterator = dcMessageQueue.iterator()
+            val iterator = dcMessageQueue.values.iterator()
             while (iterator.hasNext()) {
                 val msg = iterator.next()
                 if (actuallySendMessage(msg)) {
@@ -351,7 +357,15 @@ internal class WebRtcPeer(
         } else {
             Log.w(TAG, "DataChannel HENÜZ AÇIK DEĞİL (Durum: ${dc?.state()}). Mesaj kuyruğa alındı.")
             synchronized(dcMessageQueue) {
-                dcMessageQueue.add(message)
+                // Eğer mesaj bir Colibri mesajıysa (JSON), tipine göre overwrite et
+                try {
+                    val json = JSONObject(message)
+                    val colibriClass = json.optString("colibriClass", "unknown")
+                    dcMessageQueue[colibriClass] = message
+                } catch (e: Exception) {
+                    // JSON değilse veya parse edilemiyorsa random bir key ile ekle
+                    dcMessageQueue[java.util.UUID.randomUUID().toString()] = message
+                }
             }
         }
     }

@@ -910,13 +910,19 @@ class JitsiClient {
                             return;
                         }
 
-                        // Tüm remote SSRC'leri aynı MSID ve CNAME altına topluyoruz (Unified Plan uyumu)
-                        media.ssrcs.push({ id: parseInt(ssrcVal), attribute: 'cname', value: templateCname });
-                        media.ssrcs.push({ id: parseInt(ssrcVal), attribute: 'msid', value: templateMsid });
+                        // Benzersiz MSID ve CNAME (Unified Plan SSRC collision hatasını önler)
+                        // Artık tüm remote katılımcıları aynı stream altında toplamıyoruz, 
+                        // her birinin kendi track ID'si olması WebRTC stack'ini rahatlatır.
+                        const uniqueCname = `cname-${ssrcVal}`;
+                        const uniqueMsid = `stream-${ssrcVal} track-${ssrcVal}`;
+
+                        media.ssrcs.push({ id: parseInt(ssrcVal), attribute: 'cname', value: uniqueCname });
+                        media.ssrcs.push({ id: parseInt(ssrcVal), attribute: 'msid', value: uniqueMsid });
 
                         const params = src.getChildren('parameter');
                         params.forEach(p => {
                             const name = p.attr('name');
+                            // mslabel ve label Jitsi'de track tanımlayıcılarıdır, bunları da benzersiz yapıyoruz
                             if (name !== 'cname' && name !== 'msid' && name !== 'mslabel' && name !== 'label') {
                                 media.ssrcs.push({ id: parseInt(ssrcVal), attribute: name, value: p.attr('value') });
                             }
@@ -1259,7 +1265,7 @@ class JitsiClient {
         const msgObj = {
             colibriClass: 'ReceiverVideoConstraints',
             lastN: 20,
-            defaultConstraints: { maxHeight: 360 }
+            defaultConstraints: { maxHeight: 720 }
         };
 
         // KRİTİK DEĞİŞİKLİK: İkisini aynı anda yollamıyoruz.
@@ -1311,17 +1317,17 @@ class JitsiClient {
             this.socket.emit('send-via-datachannel', { message: senderMsg });
         }
 
-        // KRİTİK: Android için 2 saniye sonra tekrar gönder (İlk mesaj DataChannel tam açılmadan kaybolabilir)
-        if (!isRetry) {
-            // Var olan eski timeout'u temizle
+        // KRİTİK: Android için 2 saniye sonra tekrar gönder (DataChannel senaryosu için)
+        // Eğer Colibri WS üzerinden başarıyla gönderdiysek retry yapmaya gerek yok.
+        const isWsOpen = this.colibriWs && this.colibriWs.readyState === WebSocket.OPEN;
+        if (!isRetry && !isWsOpen) {
             if (this.constraintsRetryTimeout) {
                 clearTimeout(this.constraintsRetryTimeout);
             }
 
             this.constraintsRetryTimeout = setTimeout(() => {
                 this.constraintsRetryTimeout = null;
-                console.log('🔄 ReceiverVideoConstraints (Android Retry) gönderiliyor...');
-                // Parametreye true göndererek tekrar timeout kurmasını engelliyoruz!
+                console.log('🔄 ReceiverVideoConstraints (DataChannel Retry) gönderiliyor...');
                 this.sendReceiverVideoConstraints(true);
             }, 2000);
         }
