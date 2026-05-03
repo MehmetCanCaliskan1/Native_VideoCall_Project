@@ -70,6 +70,20 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
         self.channels.audio = audioTrack
         self.sdkConfig = config
         
+        // 1. KRİTİK: PeerConnectionFactory'den ÖNCE Ses Oturumunu Yapılandır
+        let audioSession = RTCAudioSession.sharedInstance()
+        audioSession.lockForConfiguration()
+        do {
+            try audioSession.setCategory(.playAndRecord, with: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])
+            try audioSession.setMode(.videoChat)
+            try audioSession.setActive(true)
+            print("✅ WebRTC: Audio Session Factory öncesi başarıyla hazırlandı")
+        } catch {
+            print("❌ WebRTC: Audio Session hazırlık hatası: \(error)")
+        }
+        audioSession.unlockForConfiguration()
+        
+        // 2. Fabrikayı Oluştur
         let videoEncoderFactory = RTCDefaultVideoEncoderFactory()
         let videoDecoderFactory = RTCDefaultVideoDecoderFactory()
         
@@ -210,19 +224,8 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
             optionalConstraints: ["DtlsSrtpKeyAgreement": "true"]
         )
         
-        // KRİTİK: iOS Ses Konfigürasyonu (RTCAudioSession)
-        let audioSession = RTCAudioSession.sharedInstance()
-        audioSession.lockForConfiguration()
-        do {
-            try audioSession.setCategory(.playAndRecord,
-                                         with: [.defaultToSpeaker, .allowBluetooth])
-            try audioSession.setMode(.videoChat)
-            try audioSession.setActive(true)
-            print("✅ iOS RTCAudioSession başarıyla yapılandırıldı (Speaker mode)")
-        } catch {
-            print("❌ WebRTC Audio Session ayarlanırken hata oluştu: \(error.localizedDescription)")
-        }
-        audioSession.unlockForConfiguration()
+        // Ses yapılandırması artık setup (Factory öncesi) aşamasında yapılıyor.
+        // Burada tekrar yapmaya gerek yok, bu sayede race condition önlenir.
         
         guard let pc = self.peerConnectionFactory.peerConnection(
             with: rtcConf,
@@ -235,21 +238,20 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
         
         return pc
     }
-    
     private func setupView() {
-        // Local View
-        localRenderView = RTCMTLVideoView()
-        localRenderView!.delegate = self
-        localRenderView!.videoContentMode = .scaleAspectFill
-        localView = UIView()
-        localView.addSubview(localRenderView!)
-        
         // Remote View
-        remoteRenderView = RTCMTLVideoView()
+        self.remoteRenderView = RTCMTLVideoView()
         remoteRenderView?.delegate = self
         remoteRenderView!.videoContentMode = .scaleAspectFill
         remoteView = UIView()
         remoteView.addSubview(remoteRenderView!)
+        
+        // Local View
+        self.localRenderView = RTCMTLVideoView()
+        localRenderView!.delegate = self
+        localRenderView!.videoContentMode = .scaleAspectFill
+        localView = UIView()
+        localView.addSubview(localRenderView!)
     }
     
     private func setupLocalTracks() {
