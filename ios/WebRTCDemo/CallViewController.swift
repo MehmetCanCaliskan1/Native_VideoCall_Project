@@ -221,12 +221,27 @@ class CallViewController: UIViewController, NativeVideoCallDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         
-        if let topGradient = gradientOverlayTop.layer.sublayers?.first as? CAGradientLayer {
-            topGradient.frame = gradientOverlayTop.bounds
+      if let topGradient = gradientOverlayTop.layer.sublayers?.first as? CAGradientLayer {
+        topGradient.frame = gradientOverlayTop.bounds
+    }
+    if let bottomGradient = gradientOverlayBottom.layer.sublayers?.first as? CAGradientLayer {
+        bottomGradient.frame = gradientOverlayBottom.bounds
+    }
+    if let remoteContainer = sdk?.remoteVideoView() {
+        remoteContainer.frame = remoteVideoContainer.bounds
+        
+        // Container içindeki asıl videoyu çizen Metal katmanını (RTCMTLVideoView) bul ve boyutlandır
+        if let metalView = remoteContainer.subviews.first(where: { $0 is RTCMTLVideoView }) {
+            metalView.frame = remoteContainer.bounds
         }
-        if let bottomGradient = gradientOverlayBottom.layer.sublayers?.first as? CAGradientLayer {
-            bottomGradient.frame = gradientOverlayBottom.bounds
+    }
+    
+    // 3. KRİTİK EKLENTİ: Local Video Boyutunu Zorla Güncelle
+    if let localContainer = sdk?.localVideoView() {
+        if let metalView = localContainer.subviews.first(where: { $0 is RTCMTLVideoView }) {
+            metalView.frame = localContainer.bounds
         }
+    }
     }
     
     private func setupTopBar() {
@@ -774,19 +789,49 @@ extension CallViewController {
     }
     
     func didReceiveRemoteVideoTrack(_ videoTrack: RTCVideoTrack) {
-        print("📹 [CallViewController] Remote video track alındı (id=\(videoTrack.trackId))")
+    print("📹 [CallViewController] Remote video track geldi. Ekrana bağlanıyor...")
+    
+    DispatchQueue.main.async {
+        self.waitingOverlay.isHidden = true
+        self.remoteVideoContainer.isHidden = false
         
-        DispatchQueue.main.async {
-            self.waitingOverlay.isHidden = true
-            self.remoteVideoContainer.isHidden = false
+        guard let webrtcRemoteView = self.sdk.remoteVideoView() else {
+            print("❌ HATA: sdk.remoteVideoView() nil döndü!")
+            return
+        }
+        
+        if webrtcRemoteView.superview == nil {
+            print("✅ Remote View, Container'a ekleniyor.")
+            webrtcRemoteView.translatesAutoresizingMaskIntoConstraints = false
             
-            // UI katmanlarını düzenle
-            self.view.sendSubviewToBack(self.remoteVideoContainer)
-            self.gradientOverlayTop.layer.zPosition = 1
-            self.gradientOverlayBottom.layer.zPosition = 1
-            self.bottomControlsContainer.layer.zPosition = 2
+            // 🔴 DEBUG 1: Acaba view orada ama siyah mı? Anlamak için kırmızı yapıyoruz.
+            webrtcRemoteView.backgroundColor = .red 
+            
+            self.remoteVideoContainer.addSubview(webrtcRemoteView)
+            
+            NSLayoutConstraint.activate([
+                webrtcRemoteView.topAnchor.constraint(equalTo: self.remoteVideoContainer.topAnchor),
+                webrtcRemoteView.leadingAnchor.constraint(equalTo: self.remoteVideoContainer.leadingAnchor),
+                webrtcRemoteView.trailingAnchor.constraint(equalTo: self.remoteVideoContainer.trailingAnchor),
+                webrtcRemoteView.bottomAnchor.constraint(equalTo: self.remoteVideoContainer.bottomAnchor)
+            ])
+        } else {
+            print("⚠️ Remote View zaten UI hiyerarşisinde var.")
+        }
+        
+        // 🔴 DEBUG 2: Z-Index Sorunu mu? (Belki arkaplanın arkasında kaldı)
+        // Geçici olarak remote videoyu en üne alıyoruz ki bir şeyin arkasında kalmadığından emin olalım.
+        self.view.bringSubviewToFront(self.remoteVideoContainer)
+        self.view.bringSubviewToFront(self.localVideoContainer) // Senin videon kapanmasın
+        self.view.bringSubviewToFront(self.bottomControlsContainer) // Butonlar kapanmasın
+        
+        // 🔴 DEBUG 3: Boyut Sorunu mu? (AutoLayout Frame'i 0x0 yapmış olabilir)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            print("📏 Container Frame: \(self.remoteVideoContainer.frame)")
+            print("📏 WebRTCRemoteView Frame: \(webrtcRemoteView.frame)")
         }
     }
+}
     
     func didRemoveRemoteStream() {
         DispatchQueue.main.async {

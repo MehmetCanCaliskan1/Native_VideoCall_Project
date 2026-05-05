@@ -12,11 +12,13 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
     private var videoCapturer: RTCVideoCapturer!
     private var localVideoTrack: RTCVideoTrack!
     private var localAudioTrack: RTCAudioTrack!
+    
     private var localRenderView: RTCMTLVideoView?
     private var localView: UIView!
     private var remoteRenderView: RTCMTLVideoView?
     private var remoteView: UIView!
     private var remoteStream: RTCMediaStream?
+    
     // KRİTİK: Remote video track lifecycle yönetimi
     private var currentRemoteVideoTrack: RTCVideoTrack?
     
@@ -109,12 +111,12 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
     
     func setupLocalViewFrame(frame: CGRect) {
         localView.frame = frame
-        localRenderView?.frame = localView.frame
+        localRenderView?.frame = localView.bounds // bounds kullanılmalı
     }
     
     func setupRemoteViewFrame(frame: CGRect) {
         remoteView.frame = frame
-        remoteRenderView?.frame = remoteView.frame
+        remoteRenderView?.frame = remoteView.bounds // bounds kullanılmalı
     }
     
     // MARK: - Connect / Disconnect
@@ -139,6 +141,8 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
     }
     
     // MARK: - Signaling Handling
+    
+    /// Jitsi'den gelen Offer'ı işler (Renegotiation dahil)
     func receiveOffer(offerSDP: RTCSessionDescription, onCreateAnswer: @escaping (RTCSessionDescription) -> Void) {
         if self.peerConnection == nil {
             print("Offer received, creating peer connection")
@@ -161,13 +165,24 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
             } else {
                 print("⚠️ bridge-channel DataChannel oluşturulamadı")
             }
+        } else {
+            // KRİTİK ÇÖZÜM: Jitsi Renegotiation gönderdiğinde SSRC hatasını önlemek için 
+            // Transceiver yönlerini sıfırlıyoruz.
+            for transceiver in self.peerConnection!.transceivers {
+                if transceiver.direction == .sendOnly || transceiver.direction == .inactive {
+                    print("🔄 Renegotiation sırasında Transceiver yönü sendRecv olarak güncelleniyor.")
+                    transceiver.setDirection(.sendRecv, error: nil)
+                }
+            }
         }
         
         self.peerConnection!.setRemoteDescription(offerSDP) { (err) in
             if let error = err {
-                print("Failed to set remote offer SDP: \(error)")
+                print("❌ Failed to set remote offer SDP: \(error.localizedDescription)")
+                // Jitsi SDP uyumsuzluğu çok ciddiyse burada özel bir munging stratejisi gerekebilir.
                 return
             }
+            print("✅ Remote Offer başarıyla set edildi. Answer üretiliyor...")
             self.makeAnswer(onCreateAnswer: onCreateAnswer)
         }
     }
@@ -225,9 +240,6 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
             optionalConstraints: ["DtlsSrtpKeyAgreement": "true"]
         )
         
-        // Ses yapılandırması artık setup (Factory öncesi) aşamasında yapılıyor.
-        // Burada tekrar yapmaya gerek yok, bu sayede race condition önlenir.
-        
         guard let pc = self.peerConnectionFactory.peerConnection(
             with: rtcConf,
             constraints: mediaConstraints,
@@ -239,11 +251,13 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
         
         return pc
     }
+    
     private func setupView() {
         // Remote View
         self.remoteRenderView = RTCMTLVideoView()
         remoteRenderView?.delegate = self
         remoteRenderView!.videoContentMode = .scaleAspectFill
+        remoteRenderView!.autoresizingMask = [.flexibleWidth, .flexibleHeight] // Boyutlandırma için eklendi
         remoteView = UIView()
         remoteView.addSubview(remoteRenderView!)
         
@@ -251,6 +265,7 @@ class WebRTCClient: NSObject, RTCPeerConnectionDelegate, RTCVideoViewDelegate {
         self.localRenderView = RTCMTLVideoView()
         localRenderView!.delegate = self
         localRenderView!.videoContentMode = .scaleAspectFill
+        localRenderView!.autoresizingMask = [.flexibleWidth, .flexibleHeight] // Boyutlandırma için eklendi
         localView = UIView()
         localView.addSubview(localRenderView!)
     }
@@ -435,7 +450,9 @@ extension WebRTCClient {
             videoTrack.isEnabled = true
             
             DispatchQueue.main.async {
+                // Güvenlik amaçlı: Frame sıfırsa bir başlangıç değeri ver
                 if self.remoteRenderView?.frame == .zero {
+                    print("⚠️ remoteRenderView frame .zero! Ebeveyn bounds ile güncelleniyor.")
                     self.remoteRenderView?.frame = self.remoteView.bounds
                 }
                 
@@ -448,6 +465,8 @@ extension WebRTCClient {
                 
                 self.remoteRenderView?.isHidden = false
                 self.remoteView.bringSubviewToFront(self.remoteRenderView!)
+                
+                print("📹 Video Track RTCMTLVideoView'a eklendi ve görünür yapıldı.")
                 
                 // SDK Delegate'e bildir
                 self.sdkDelegate?.didReceiveRemoteVideoTrack(videoTrack)
@@ -579,6 +598,7 @@ extension WebRTCClient: RTCDataChannelDelegate {
         }
         
         DispatchQueue.main.async {
+            self.remoteRenderView?.frame = CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: UIScreen.main.bounds.height)
             self.sdkDelegate?.didReceiveDataChannelMessage(msgStr)
         }
     }
@@ -587,10 +607,12 @@ extension WebRTCClient: RTCDataChannelDelegate {
 // MARK: - RTCVideoViewDelegate
 extension WebRTCClient {
     func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
-        if videoView.isEqual(localRenderView) {
-            localRenderView?.frame = localView.bounds
-        } else if videoView.isEqual(remoteRenderView!) {
-            remoteRenderView?.frame = remoteView.bounds
+        DispatchQueue.main.async {
+            if videoView.isEqual(self.localRenderView) {
+                self.localRenderView?.frame = self.localView.bounds
+            } else if videoView.isEqual(self.remoteRenderView!) {
+                self.remoteRenderView?.frame = self.remoteView.bounds
+            }
         }
     }
 }
